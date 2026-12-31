@@ -1,6 +1,6 @@
 {{- $full := include "agentd.fullname" . -}}
 {{- range $item := .Values.relays }}
-{{- $r := merge (deepCopy $item) (dict "service" (dict "type" "LoadBalancer" "port" 443 "annotations" (dict) "loadBalancerIP" "") "stun" (dict "enabled" false "port" 3478) "tls" (dict "mode" "selfsigned" "email" "" "secretName" "") "resources" (dict)) }}
+{{- $r := merge (deepCopy $item) (dict "service" (dict "type" "LoadBalancer" "port" 443 "annotations" (dict) "loadBalancerIP" "") "tlsRoute" (dict "enabled" false "hostnames" (list) "parentRefs" (list) "annotations" (dict) "labels" (dict)) "stun" (dict "enabled" false "port" 3478) "tls" (dict "mode" "selfsigned" "email" "" "secretName" "") "resources" (dict)) }}
 {{- $name := printf "%s-%s" $full $r.name }}
 {{- $keySecret := printf "%s-key" $name }}
 ---
@@ -129,4 +129,28 @@ spec:
     {{- if $r.stun.enabled }}
     - { name: stun, port: {{ $r.stun.port }}, targetPort: stun, protocol: UDP }
     {{- end }}
+{{- if $r.tlsRoute.enabled }}
+{{- if not $r.tlsRoute.parentRefs }}{{ fail (printf "relays[%s].tlsRoute.parentRefs must contain a Gateway reference" $r.name) }}{{ end }}
+{{- $tlsHosts := default (list $r.domain) $r.tlsRoute.hostnames }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agentd.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: agentrelay
+    agentd.dev/relay: {{ $r.name }}
+    {{- with $r.tlsRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with $r.tlsRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson $tlsHosts }}
+  parentRefs: {{ toYaml $r.tlsRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: {{ $r.service.port }}
+{{- end }}
 {{- end }}

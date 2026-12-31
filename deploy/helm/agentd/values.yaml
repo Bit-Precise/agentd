@@ -97,6 +97,15 @@ relays:
       port: 443
       annotations: {}
       loadBalancerIP: ""
+    # Gateway API TLSRoute (Passthrough) to expose a ClusterIP relay through a
+    # Gateway listener; hostnames default to [domain] and may include wildcards
+    # such as "*.agentsrv.example.com" for workspace HTTP edge services.
+    tlsRoute:
+      enabled: false
+      hostnames: []
+      parentRefs: []
+      annotations: {}
+      labels: {}
     stun:
       enabled: false
       port: 3478

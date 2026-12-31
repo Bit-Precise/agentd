@@ -7,9 +7,13 @@ agentd {{ .Chart.AppVersion }} is installed.
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agentd.serverSvc" . }} 7800:{{ .Values.agentserver.service.adminPort }}
    open http://127.0.0.1:7800  (API: curl -H "Authorization: Bearer <token>" http://127.0.0.1:7800/api/v1/admin/status)
 
-3. Relays register themselves with the bootstrap token. Point DNS at each relay Service:
+3. Relays register themselves with the bootstrap token. Point DNS at each relay:
 {{- range .Values.relays }}
+{{- if and .tlsRoute .tlsRoute.enabled }}
+   {{ .domain }} -> Gateway TLSRoute {{ include "agentd.fullname" $ }}-{{ .name }}
+{{- else }}
    {{ .domain }} -> kubectl -n {{ $.Release.Namespace }} get svc {{ include "agentd.fullname" $ }}-{{ .name }}
+{{- end }}
 {{- end }}
 
 4. In the console, create a workspace and a join token (workspaces, then tokens),
