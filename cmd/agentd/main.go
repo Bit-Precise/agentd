@@ -40,9 +40,11 @@ Usage: agentd [-i instance] [--home dir] <command> [args]
   routes                                split-routing table and services
   connect <host> <port>                 bridge stdin/stdout to host:port (ssh ProxyCommand)
   reload                                reload config.yaml (policies, services)
-  task exec <executor> [--workdir d] [--yield-ms n] -- <command…>
+  task exec <executor> [--workdir d] [--yield-ms n] [--idempotency-key k] -- <command…>
   task stdin <executor> <session-id> [text]
-  mcp                                   stdio MCP server (tools <executor>__<tool>)
+  task sessions <executor>              list running sessions on an executor
+  task cancel <executor> <session-id>   terminate a running session on an executor
+  mcp                                   stdio MCP server (agentd_list_executors & <executor>__<tool>)
   service install|uninstall             run as a user service (LaunchAgent, systemd --user, scheduled task)
   elevator install|uninstall|run        TUN helper (macOS, Linux; install with sudo, once per device)
   version
@@ -289,7 +291,7 @@ func connect(g *globals, args []string) error {
 
 func taskCmd(g *globals, args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: agentd task exec <executor> -- <command…> | agentd task stdin <executor> <session-id> [text]")
+		return errors.New("usage: agentd task exec <executor> [--idempotency-key k] -- <command…> | stdin <executor> <sid> [text] | sessions <executor> | cancel <executor> <sid>")
 	}
 	cl := agent.NewLocalClient(g.dir)
 	ctx := context.Background()
@@ -299,6 +301,7 @@ func taskCmd(g *globals, args []string) error {
 		fs := flag.NewFlagSet("task exec", flag.ExitOnError)
 		workdir := fs.String("workdir", "", "working directory under the executor's root")
 		yield := fs.Int("yield-ms", 0, "how long to wait for output (250-30000)")
+		idem := fs.String("idempotency-key", "", "optional call_id for deduplicated retries")
 		pos, err := cliutil.ParseInterleaved(fs, args[1:])
 		if err != nil {
 			return err
@@ -314,7 +317,7 @@ func taskCmd(g *globals, args []string) error {
 			m["yield_time_ms"] = *yield
 		}
 		b, _ := json.Marshal(m)
-		req = agent.TaskRequest{Executor: pos[0], Tool: "exec_command", Arguments: b}
+		req = agent.TaskRequest{Executor: pos[0], Tool: "exec_command", Arguments: b, CallID: *idem}
 	case "stdin":
 		if len(args) < 3 {
 			return errors.New("usage: agentd task stdin <executor> <session-id> [text]")
@@ -329,6 +332,21 @@ func taskCmd(g *globals, args []string) error {
 		}
 		b, _ := json.Marshal(m)
 		req = agent.TaskRequest{Executor: args[1], Tool: "write_stdin", Arguments: b}
+	case "sessions":
+		if len(args) != 2 {
+			return errors.New("usage: agentd task sessions <executor>")
+		}
+		req = agent.TaskRequest{Executor: args[1], Tool: "list_sessions", Arguments: json.RawMessage("{}")}
+	case "cancel":
+		if len(args) != 3 {
+			return errors.New("usage: agentd task cancel <executor> <session-id>")
+		}
+		id, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return err
+		}
+		b, _ := json.Marshal(map[string]any{"session_id": id})
+		req = agent.TaskRequest{Executor: args[1], Tool: "cancel_session", Arguments: b}
 	default:
 		return fmt.Errorf("unknown task command %q", args[0])
 	}

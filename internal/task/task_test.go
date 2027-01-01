@@ -166,3 +166,58 @@ func TestAuditLogWritten(t *testing.T) {
 		t.Fatalf("audit log: %s %v", data, err)
 	}
 }
+
+func TestListAndCancelSessions(t *testing.T) {
+	h := newHandler(t, []*pb.ExecRule{allowAll(alice, false, "sleep")})
+	_, out := run(t, h, alice, call("s1", "exec_command", map[string]any{"cmd": "sleep 30", "yield_time_ms": 250}))
+	if out.SessionId == nil {
+		t.Fatalf("expected running session, got %+v", out)
+	}
+	sid := out.GetSessionId()
+
+	// Alice sees her session; Bob sees none.
+	st, listA := run(t, h, alice, call("ls-a", "list_sessions", map[string]any{}))
+	if st != pb.Status_OK || !strings.Contains(listA.Output, `"running":true`) {
+		t.Fatalf("list_sessions alice: %v %+v", st, listA)
+	}
+	st, listB := run(t, h, bob, call("ls-b", "list_sessions", map[string]any{}))
+	if st != pb.Status_OK || !strings.Contains(listB.Output, `"sessions":[]`) {
+		t.Fatalf("list_sessions bob: %v %+v", st, listB)
+	}
+
+	// Bob cannot cancel Alice's session.
+	if st, _ := run(t, h, bob, call("c-bob", "cancel_session", map[string]any{"session_id": sid})); st != pb.Status_SESSION_NOT_FOUND {
+		t.Fatalf("bob cancel must fail with SESSION_NOT_FOUND, got %v", st)
+	}
+
+	// Alice cancels her session cleanly.
+	st, cOut := run(t, h, alice, call("c-alice", "cancel_session", map[string]any{"session_id": sid}))
+	if st != pb.Status_OK || !strings.Contains(cOut.Output, "cancelled session") {
+		t.Fatalf("alice cancel: %v %+v", st, cOut)
+	}
+	st, listAfter := run(t, h, alice, call("ls-after", "list_sessions", map[string]any{}))
+	if st != pb.Status_OK || !strings.Contains(listAfter.Output, `"sessions":[]`) {
+		t.Fatalf("list_sessions after cancel: %v %+v", st, listAfter)
+	}
+}
+
+func TestToolAnnotationsAggregation(t *testing.T) {
+	f := false
+	roRules := []*pb.ExecRule{
+		{PublicKey: alice, Action: pb.Action_ACTION_ALLOW, Argv: []string{"uname"}, Annotations: &pb.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &f}},
+		{PublicKey: alice, Action: pb.Action_ACTION_ALLOW, Argv: []string{"uptime"}, Annotations: &pb.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &f}},
+	}
+	tools := Tools(roRules...)
+	if len(tools) != 4 {
+		t.Fatalf("expected 4 tools, got %d", len(tools))
+	}
+	if !tools[0].Annotations.ReadOnlyHint || tools[0].Annotations.GetDestructiveHint() || !tools[0].Annotations.IdempotentHint || tools[0].Annotations.GetOpenWorldHint() {
+		t.Fatalf("expected read-only closed-world exec_command annotations, got %+v", tools[0].Annotations)
+	}
+	// Adding one mutating rule flips exec_command back to non-read-only & destructive.
+	mixed := append(roRules, allowAll(alice, false, "rm"))
+	toolsMixed := Tools(mixed...)
+	if toolsMixed[0].Annotations.ReadOnlyHint || !toolsMixed[0].Annotations.GetDestructiveHint() {
+		t.Fatalf("expected mutating annotations when mixed with non-read-only rule, got %+v", toolsMixed[0].Annotations)
+	}
+}

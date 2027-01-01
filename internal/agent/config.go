@@ -174,13 +174,17 @@ type ExecutorConfig struct {
 	} `yaml:"limits"`
 }
 
-// ExecPolicy is (public_key, action, argv[, stdin][, shell]).
+// ExecPolicy is (public_key, action, argv[, stdin][, shell][, MCP hints]).
 type ExecPolicy struct {
-	PublicKey string   `yaml:"public_key"`
-	Action    string   `yaml:"action"`
-	Argv      []string `yaml:"argv"`
-	Stdin     bool     `yaml:"stdin"`
-	Shell     bool     `yaml:"shell"`
+	PublicKey   string   `yaml:"public_key"`
+	Action      string   `yaml:"action"`
+	Argv        []string `yaml:"argv"`
+	Stdin       bool     `yaml:"stdin"`
+	Shell       bool     `yaml:"shell"`
+	ReadOnly    bool     `yaml:"read_only"`
+	Destructive *bool    `yaml:"destructive"`
+	Idempotent  bool     `yaml:"idempotent"`
+	OpenWorld   *bool    `yaml:"open_world"`
 }
 
 // P2PConfig is reserved (protocol 2.6).
@@ -505,7 +509,16 @@ func (c *Config) LocalPolicy() *pb.Policy {
 	}
 	if c.Roles.Executor.Enabled {
 		for _, r := range c.Roles.Executor.Policies {
-			p.Exec = append(p.Exec, &pb.ExecRule{PublicKey: keyBytes(r.PublicKey), Action: action(r.Action), Argv: r.Argv, Stdin: r.Stdin, Shell: r.Shell})
+			var ann *pb.ToolAnnotations
+			if r.ReadOnly || r.Destructive != nil || r.Idempotent || r.OpenWorld != nil {
+				ann = &pb.ToolAnnotations{
+					ReadOnlyHint:    r.ReadOnly,
+					DestructiveHint: r.Destructive,
+					IdempotentHint:  r.Idempotent,
+					OpenWorldHint:   r.OpenWorld,
+				}
+			}
+			p.Exec = append(p.Exec, &pb.ExecRule{PublicKey: keyBytes(r.PublicKey), Action: action(r.Action), Argv: r.Argv, Stdin: r.Stdin, Shell: r.Shell, Annotations: ann})
 		}
 	}
 	return p

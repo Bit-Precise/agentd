@@ -4918,6 +4918,22 @@ export const meta: Meta = {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                   },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                  },
                   "service": {
                     "type": "string",
                     "description": "服务名",
@@ -5019,6 +5035,22 @@ export const meta: Meta = {
                   "shell": {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                  },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                   },
                   "service": {
                     "type": "string",
@@ -5180,6 +5212,22 @@ export const meta: Meta = {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                 },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
                 "service": {
                   "type": "string",
                   "description": "服务名",
@@ -5281,6 +5329,22 @@ export const meta: Meta = {
                 "shell": {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                 },
                 "service": {
                   "type": "string",
@@ -5431,6 +5495,22 @@ export const meta: Meta = {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                 },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
                 "service": {
                   "type": "string",
                   "description": "服务名",
@@ -5532,6 +5612,22 @@ export const meta: Meta = {
                 "shell": {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                 },
                 "service": {
                   "type": "string",
@@ -5694,6 +5790,22 @@ export const meta: Meta = {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                   },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                  },
                   "service": {
                     "type": "string",
                     "description": "服务名",
@@ -5795,6 +5907,22 @@ export const meta: Meta = {
                   "shell": {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                  },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                   },
                   "service": {
                     "type": "string",
@@ -5948,6 +6076,22 @@ export const meta: Meta = {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                   },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                  },
                   "service": {
                     "type": "string",
                     "description": "服务名",
@@ -6049,6 +6193,22 @@ export const meta: Meta = {
                   "shell": {
                     "type": "boolean",
                     "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                  },
+                  "read_only": {
+                    "type": "boolean",
+                    "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                  },
+                  "destructive": {
+                    "type": "boolean",
+                    "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                  },
+                  "idempotent": {
+                    "type": "boolean",
+                    "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                  },
+                  "open_world": {
+                    "type": "boolean",
+                    "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                   },
                   "service": {
                     "type": "string",
@@ -8111,6 +8271,22 @@ export const meta: Meta = {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
                 },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
                 "service": {
                   "type": "string",
                   "description": "服务名",
@@ -8212,6 +8388,22 @@ export const meta: Meta = {
                 "shell": {
                   "type": "boolean",
                   "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
                 },
                 "service": {
                   "type": "string",

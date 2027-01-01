@@ -166,6 +166,10 @@ roles:
       - public_key: "QmX9v…"       # pc 组的公钥
         action: allow
         argv: ["lark-cli", "msg"]  # 前缀匹配：放行 `lark-cli msg send …`，不放行 `lark-cli --json msg …`
+        read_only: false           # [默认 false] MCP readOnlyHint；true 表示只读无副作用
+        destructive: false         # [默认 true]  MCP destructiveHint（仅 read_only: false 有意义）
+        idempotent: false          # [默认 false] MCP idempotentHint（仅 read_only: false 有意义）
+        open_world: true           # [默认 true]  MCP openWorldHint（是否与外部实体交互）
       - public_key: "QmX9v…"
         action: allow
         argv: ["lark-cli", "doc"]
@@ -173,6 +177,7 @@ roles:
       - public_key: "hC3Qm…"       # laptop 的公钥
         action: allow
         argv: ["git", "status"]
+        read_only: true            # 只读命令：MCP 层可据此暴露 readOnlyHint=true
       - public_key: "*"
         action: deny
         shell: true                # 刹车：对任何人都不开完整 shell（policy_source: server 时本地 deny 仍生效）

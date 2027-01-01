@@ -93,9 +93,111 @@ func NewHandler(cfg Config) *Handler {
 // SetRules installs the source of the effective exec rules.
 func (h *Handler) SetRules(f func() []*pb.ExecRule) { h.rules = f }
 
-// Tools lists the tools this executor supports.
-func Tools() []*pb.ToolInfo {
-	return []*pb.ToolInfo{{Name: "exec_command"}, {Name: "write_stdin"}}
+func boolPtr(v bool) *bool { return &v }
+
+// Tools lists the tools this executor supports along with their MCP ToolAnnotations.
+// Aggregate annotations for exec_command reflect the executor's effective allow
+// rules (if every allow rule is read_only, exec_command advertises readOnlyHint=true).
+func Tools(rules ...*pb.ExecRule) []*pb.ToolInfo {
+	execAnn := aggregateExecAnnotations(rules)
+	return []*pb.ToolInfo{
+		{
+			Name:        "exec_command",
+			Title:       "Execute Command",
+			Description: "Runs a command on the remote executor and returns its output. If the process is still running after yield_time_ms, the result carries a session_id for write_stdin / cancel_session.",
+			Annotations: execAnn,
+		},
+		{
+			Name:        "write_stdin",
+			Title:       "Write Session Stdin / Poll Output",
+			Description: "Writes bytes to the stdin of a running exec_command session (or polls output when chars is empty) and returns new output.",
+			Annotations: &pb.ToolAnnotations{
+				Title:           "Write Session Stdin / Poll Output",
+				ReadOnlyHint:    false,
+				DestructiveHint: boolPtr(true),
+				IdempotentHint:  false,
+				OpenWorldHint:   boolPtr(true),
+			},
+		},
+		{
+			Name:        "list_sessions",
+			Title:       "List Running Sessions",
+			Description: "Lists active unified exec sessions owned by the caller on this executor.",
+			Annotations: &pb.ToolAnnotations{
+				Title:           "List Running Sessions",
+				ReadOnlyHint:    true,
+				DestructiveHint: boolPtr(false),
+				IdempotentHint:  true,
+				OpenWorldHint:   boolPtr(false),
+			},
+		},
+		{
+			Name:        "cancel_session",
+			Title:       "Cancel Running Session",
+			Description: "Terminates a running unified exec session owned by the caller on this executor.",
+			Annotations: &pb.ToolAnnotations{
+				Title:           "Cancel Running Session",
+				ReadOnlyHint:    false,
+				DestructiveHint: boolPtr(true),
+				IdempotentHint:  true,
+				OpenWorldHint:   boolPtr(false),
+			},
+		},
+	}
+}
+
+func aggregateExecAnnotations(rules []*pb.ExecRule) *pb.ToolAnnotations {
+	ann := &pb.ToolAnnotations{
+		Title:           "Execute Command",
+		ReadOnlyHint:    false,
+		DestructiveHint: boolPtr(true),
+		IdempotentHint:  false,
+		OpenWorldHint:   boolPtr(true),
+	}
+	allowCount := 0
+	allReadOnly := true
+	anyDestructive := false
+	allIdempotent := true
+	anyOpenWorld := false
+	for _, r := range rules {
+		if r.GetAction() != pb.Action_ACTION_ALLOW {
+			continue
+		}
+		allowCount++
+		ra := r.GetAnnotations()
+		if ra == nil {
+			allReadOnly = false
+			anyDestructive = true
+			allIdempotent = false
+			anyOpenWorld = true
+			continue
+		}
+		if !ra.GetReadOnlyHint() {
+			allReadOnly = false
+			if ra.DestructiveHint == nil || ra.GetDestructiveHint() {
+				anyDestructive = true
+			}
+			if !ra.GetIdempotentHint() {
+				allIdempotent = false
+			}
+		}
+		if ra.OpenWorldHint == nil || ra.GetOpenWorldHint() {
+			anyOpenWorld = true
+		}
+	}
+	if allowCount == 0 {
+		return ann
+	}
+	ann.ReadOnlyHint = allReadOnly
+	if allReadOnly {
+		ann.DestructiveHint = boolPtr(false)
+		ann.IdempotentHint = true
+	} else {
+		ann.DestructiveHint = boolPtr(anyDestructive)
+		ann.IdempotentHint = allIdempotent
+	}
+	ann.OpenWorldHint = boolPtr(anyOpenWorld)
+	return ann
 }
 
 // Prepared is an accepted call ready to run (the caller sends Ack OK first).
@@ -120,6 +222,10 @@ type stdinArgs struct {
 	Chars           string `json:"chars"`
 	YieldTimeMs     *int64 `json:"yield_time_ms"`
 	MaxOutputTokens *int64 `json:"max_output_tokens"`
+}
+
+type cancelArgs struct {
+	SessionID *int64 `json:"session_id"`
 }
 
 func decodeStrict(args string, allowed []string, v any) error {
@@ -188,6 +294,10 @@ func (h *Handler) Prepare(from []byte, ids [][]byte, fc *pb.FunctionCall) (Prepa
 		run, st, msg = h.prepareExec(from, ids, fc)
 	case "write_stdin":
 		run, st, msg = h.prepareStdin(from, fc)
+	case "list_sessions":
+		run, st, msg = h.prepareListSessions(from, fc)
+	case "cancel_session":
+		run, st, msg = h.prepareCancelSession(from, fc)
 	default:
 		return nil, pb.Status_UNSUPPORTED_TOOL, fmt.Sprintf("tool %q is not supported by this executor", fc.Name)
 	}
@@ -355,6 +465,94 @@ func (h *Handler) prepareStdin(from []byte, fc *pb.FunctionCall) (func() *pb.Fun
 			}
 		}
 		return h.collect(s, start, yield, maxTok)
+	}, pb.Status_OK, ""
+}
+
+func (h *Handler) prepareListSessions(from []byte, fc *pb.FunctionCall) (func() *pb.FunctionCallOutput, pb.Status, string) {
+	var empty struct{}
+	if err := decodeStrict(fc.Arguments, nil, &empty); err != nil {
+		return nil, pb.Status_INVALID_ARGUMENTS, err.Error()
+	}
+	return func() *pb.FunctionCallOutput {
+		start := time.Now()
+		type sessionSummary struct {
+			SessionID   int64   `json:"session_id"`
+			Command     string  `json:"command,omitempty"`
+			Running     bool    `json:"running"`
+			AgeSeconds  float64 `json:"age_seconds"`
+			IdleSeconds float64 `json:"idle_seconds"`
+		}
+		now := time.Now()
+		var list []sessionSummary
+		h.mu.Lock()
+		for _, s := range h.sessions {
+			if !bytes.Equal(s.owner, from) {
+				continue
+			}
+			list = append(list, sessionSummary{
+				SessionID:   s.id,
+				Command:     s.summary,
+				Running:     !s.isExited(),
+				AgeSeconds:  now.Sub(s.started).Seconds(),
+				IdleSeconds: now.Sub(s.lastUsed()).Seconds(),
+			})
+		}
+		h.mu.Unlock()
+		if list == nil {
+			list = []sessionSummary{}
+		}
+		raw, _ := json.Marshal(map[string]any{"sessions": list})
+		code := int32(0)
+		out := &pb.FunctionCallOutput{
+			WallTimeSeconds: time.Since(start).Seconds(),
+			ExitCode:        &code,
+			Output:          string(raw) + "\n",
+		}
+		out.OutputText = formatText(out)
+		return out
+	}, pb.Status_OK, ""
+}
+
+func (h *Handler) prepareCancelSession(from []byte, fc *pb.FunctionCall) (func() *pb.FunctionCallOutput, pb.Status, string) {
+	var a cancelArgs
+	if err := decodeStrict(fc.Arguments, []string{"session_id"}, &a); err != nil {
+		return nil, pb.Status_INVALID_ARGUMENTS, err.Error()
+	}
+	if a.SessionID == nil {
+		return nil, pb.Status_INVALID_ARGUMENTS, "session_id is required"
+	}
+	h.mu.Lock()
+	s := h.sessions[*a.SessionID]
+	h.mu.Unlock()
+	if s == nil || !bytes.Equal(s.owner, from) {
+		return nil, pb.Status_SESSION_NOT_FOUND, fmt.Sprintf("no session %d for this caller", *a.SessionID)
+	}
+	return func() *pb.FunctionCallOutput {
+		start := time.Now()
+		s.kill()
+		select {
+		case <-s.done:
+		case <-time.After(3 * time.Second):
+		}
+		text, _ := s.drain()
+		h.mu.Lock()
+		delete(h.sessions, s.id)
+		h.mu.Unlock()
+		code := int32(137)
+		if s.isExited() {
+			code = int32(s.exitCode)
+		}
+		msg := fmt.Sprintf("cancelled session %d", s.id)
+		if text != "" {
+			msg = text + "\n" + msg
+		}
+		out := &pb.FunctionCallOutput{
+			WallTimeSeconds: time.Since(start).Seconds(),
+			ExitCode:        &code,
+			Output:          msg + "\n",
+		}
+		out.OutputText = formatText(out)
+		return out
 	}, pb.Status_OK, ""
 }
 

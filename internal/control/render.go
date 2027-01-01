@@ -21,15 +21,19 @@ type MatchJSON struct {
 
 // Target is a policy target (design 6.8 YAML form).
 type Target struct {
-	Egress  string      `json:"egress,omitempty"`
-	Proto   string      `json:"proto,omitempty"`
-	Domains []MatchJSON `json:"domains,omitempty"`
-	Ports   []int       `json:"ports,omitempty"`
-	Exec    string      `json:"exec,omitempty"`
-	Argv    []string    `json:"argv,omitempty"`
-	Stdin   bool        `json:"stdin,omitempty"`
-	Shell   bool        `json:"shell,omitempty"`
-	Service string      `json:"service,omitempty"`
+	Egress      string      `json:"egress,omitempty"`
+	Proto       string      `json:"proto,omitempty"`
+	Domains     []MatchJSON `json:"domains,omitempty"`
+	Ports       []int       `json:"ports,omitempty"`
+	Exec        string      `json:"exec,omitempty"`
+	Argv        []string    `json:"argv,omitempty"`
+	Stdin       bool        `json:"stdin,omitempty"`
+	Shell       bool        `json:"shell,omitempty"`
+	ReadOnly    bool        `json:"read_only,omitempty"`
+	Destructive *bool       `json:"destructive,omitempty"`
+	Idempotent  bool        `json:"idempotent,omitempty"`
+	OpenWorld   *bool       `json:"open_world,omitempty"`
+	Service     string      `json:"service,omitempty"`
 }
 
 // Statement is a central policy statement.
@@ -199,7 +203,16 @@ func Render(stmts []Statement, in RenderInput) map[string]*pb.Policy {
 					}
 					get(t.Egress).Egress = append(get(t.Egress).Egress, r)
 				case t.Exec != "":
-					get(t.Exec).Exec = append(get(t.Exec).Exec, &pb.ExecRule{PublicKey: key, Action: action, Argv: t.Argv, Stdin: t.Stdin, Shell: t.Shell})
+					var ann *pb.ToolAnnotations
+					if t.ReadOnly || t.Destructive != nil || t.Idempotent || t.OpenWorld != nil {
+						ann = &pb.ToolAnnotations{
+							ReadOnlyHint:    t.ReadOnly,
+							DestructiveHint: t.Destructive,
+							IdempotentHint:  t.Idempotent,
+							OpenWorldHint:   t.OpenWorld,
+						}
+					}
+					get(t.Exec).Exec = append(get(t.Exec).Exec, &pb.ExecRule{PublicKey: key, Action: action, Argv: t.Argv, Stdin: t.Stdin, Shell: t.Shell, Annotations: ann})
 				case t.Service != "":
 					node, ok := in.Services[t.Service]
 					if !ok {

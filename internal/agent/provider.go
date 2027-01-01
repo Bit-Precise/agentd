@@ -31,7 +31,7 @@ const (
 	EarlyDataMax      = 16 << 10
 )
 
-func taskTools() []*pb.ToolInfo { return task.Tools() }
+func taskTools(rules []*pb.ExecRule) []*pb.ToolInfo { return task.Tools(rules...) }
 
 func (a *Agent) acceptStreams(ctx context.Context, as *activeSession) {
 	for {

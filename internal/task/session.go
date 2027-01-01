@@ -14,6 +14,8 @@ import (
 type session struct {
 	id       int64
 	owner    []byte
+	summary  string
+	started  time.Time
 	stdin    io.WriteCloser // nil when write_stdin is not allowed
 	maxBuf   int
 	mu       sync.Mutex
@@ -86,7 +88,14 @@ func (s *session) kill() {
 
 // startSession launches the plan and registers the session.
 func (h *Handler) startSession(owner []byte, p *runPlan, dir string) (*session, error) {
-	s := &session{owner: append([]byte(nil), owner...), maxBuf: h.cfg.MaxOutputBytes, used: time.Now(), done: make(chan struct{})}
+	now := time.Now()
+	summary := p.cmd
+	if summary == "" && len(p.script) > 0 {
+		if cmds := p.script.Commands(); len(cmds) > 0 && len(cmds[0]) > 0 {
+			summary = cmds[0][0]
+		}
+	}
+	s := &session{owner: append([]byte(nil), owner...), summary: summary, started: now, maxBuf: h.cfg.MaxOutputBytes, used: now, done: make(chan struct{})}
 	var stdinR *os.File
 	if p.stdin {
 		r, w, err := os.Pipe()

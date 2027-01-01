@@ -390,7 +390,11 @@ func (c *LocalClient) Task(ctx context.Context, req TaskRequest) (TaskResponse, 
 
 // Call implements ToolSource.
 func (c *LocalClient) Call(ctx context.Context, executor, tool string, args json.RawMessage) (*pb.FunctionCallOutput, error) {
-	r, err := c.Task(ctx, TaskRequest{Executor: executor, Tool: tool, Arguments: args, CallID: NewCallID()})
+	callID, cleanArgs := extractIdempotencyKey(args)
+	if callID == "" {
+		callID = NewCallID()
+	}
+	r, err := c.Task(ctx, TaskRequest{Executor: executor, Tool: tool, Arguments: cleanArgs, CallID: callID})
 	if err != nil {
 		return nil, err
 	}

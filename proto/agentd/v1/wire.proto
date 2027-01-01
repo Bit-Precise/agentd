@@ -376,9 +376,19 @@ message ExecutorInfo {
   bool online = 4;
 }
 
+message ToolAnnotations {
+  string title = 1;              // 人类可读标题（MCP ToolAnnotations.title）
+  bool read_only_hint = 2;       // 只读无副作用（MCP readOnlyHint）
+  optional bool destructive_hint = 3; // 破坏性更新（MCP destructiveHint；未填按 true 处理）
+  bool idempotent_hint = 4;      // 重复调用同一参数无额外副作用（MCP idempotentHint）
+  optional bool open_world_hint = 5;  // 是否与外部世界交互（MCP openWorldHint；未填按 true 处理）
+}
+
 message ToolInfo {
-  string name = 1;               // "exec_command" / "write_stdin" / …
+  string name = 1;               // "exec_command" / "write_stdin" / "list_sessions" / "cancel_session" / …
   string description = 2;        // 可选，限长 512 字节；为空时 submitter 用内置描述
+  string title = 3;              // 可选人类可读展示名（MCP Tool.title）
+  ToolAnnotations annotations = 4; // MCP ToolAnnotations（只读/破坏性/幂等/开放世界提示）
 }
 
 // 节点 → agentserver：声明本机的提供侧能力与接受名单。可重复发送，整体替换上一次。
@@ -504,6 +514,7 @@ message ExecRule {
   repeated string argv = 3;      // argv 前缀；为空表示任意命令（只应出现在 deny 规则里）
   bool stdin = 4;                // 仅 allow 有意义：允许 write_stdin
   bool shell = 5;                // 仅 allow 有意义：允许完整 shell；deny 时表示禁止开 shell
+  ToolAnnotations annotations = 6; // 可选：声明该规则对应命令的 MCP ToolAnnotations 语义（read_only/destructive/idempotent/open_world）
 }
 
 message ServiceRule {

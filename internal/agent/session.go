@@ -490,7 +490,8 @@ func (a *Agent) advertise(as *activeSession) error {
 		}
 	}
 	if cfg.Roles.Executor.Enabled {
-		adv.Executor = &pb.ExecutorDecl{Description: cfg.Roles.Executor.Description, Tools: taskTools()}
+		effExec := a.effective(pb.Role_ROLE_EXECUTOR).GetExec()
+		adv.Executor = &pb.ExecutorDecl{Description: cfg.Roles.Executor.Description, Tools: taskTools(effExec)}
 		if s.Executor == pb.PolicySource_POLICY_SOURCE_LOCAL {
 			pol.Exec = local.Exec
 		}
