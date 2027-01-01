@@ -11,11 +11,12 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-// certStore keeps, in memory only, the workspace wildcard certificates and
-// this relay's per-workspace relay certificates pushed by agentserver.
+// certStore keeps, in memory only, the workspace wildcard certificates,
+// optional relay-domain TLS certificates pushed by agentserver, and this
+// relay's per-workspace relay identity certificates.
 type certStore struct {
 	mu     sync.RWMutex
-	ws     map[string]*tls.Certificate            // base domain -> wildcard cert
+	ws     map[string]*tls.Certificate            // base domain (or relay hostname) -> cert
 	relay  map[string]*pb.RelayCert               // base domain -> relay cert
 	lookup func(ctx context.Context, base string) // asks agentserver for a missing cert
 }
@@ -34,6 +35,18 @@ func (s *certStore) putCerts(c *pb.WorkspaceCerts) {
 		s.ws[strings.ToLower(wc.Workspace)] = &cert
 		s.mu.Unlock()
 	}
+}
+
+// exactCert returns a certificate pushed specifically for host (used for the
+// relay's own public hostname when agentserver manages its ACME certificate).
+func (s *certStore) exactCert(host string) *tls.Certificate {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ws[host]
 }
 
 func (s *certStore) putRelayCert(c *pb.RelayCert) {

@@ -53,11 +53,12 @@ type Coordinator struct {
 	relayTTL  time.Duration
 	started   time.Time
 
-	mu     sync.Mutex
-	relays map[string]*relayConn // by relay name
-	online map[string]onlineNode // by node key
-	timers map[string]*time.Timer
-	issued map[string]time.Time // node key -> when its membership certs were last issued
+	mu          sync.Mutex
+	relays      map[string]*relayConn // by relay name
+	online      map[string]onlineNode // by node key
+	timers      map[string]*time.Timer
+	issued      map[string]time.Time // node key -> when its membership certs were last issued
+	relayIssued map[string]time.Time // relay name -> when its workspace relay certs were last pushed
 }
 
 type onlineNode struct {
@@ -84,9 +85,10 @@ func New(o Options) *Coordinator {
 		o.RelayCertTTL = wire.RelayCertTTL
 	}
 	c := &Coordinator{st: o.Store, key: o.ServerKey, certs: o.Certs, log: o.Logger, bootstrap: o.RelayBootstrapToken, pushDelay: o.PushDelay, relayTTL: o.RelayCertTTL, started: time.Now(),
-		relays: map[string]*relayConn{}, online: map[string]onlineNode{}, timers: map[string]*time.Timer{}, issued: map[string]time.Time{}}
+		relays: map[string]*relayConn{}, online: map[string]onlineNode{}, timers: map[string]*time.Timer{}, issued: map[string]time.Time{}, relayIssued: map[string]time.Time{}}
 	if c.certs != nil {
 		c.certs.onReady = c.pushCertsForWorkspace
+		c.certs.onRelayReady = c.pushRelayTLSCert
 	}
 	return c
 }
@@ -562,9 +564,55 @@ func (c *Coordinator) pushRelayState(ctx context.Context, relayName string) {
 			certs.Certs = append(certs.Certs, wc)
 		}
 	}
+	if wc := c.relayTLSCert(ctx, r); wc != nil {
+		certs.Certs = append(certs.Certs, wc)
+	}
 	if len(certs.Certs) > 0 {
 		_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_WorkspaceCerts{WorkspaceCerts: certs}})
 	}
+	c.mu.Lock()
+	c.relayIssued[relayName] = time.Now()
+	c.mu.Unlock()
+	if c.certs != nil {
+		c.certs.EnsureRelay(ctx, r, false)
+	}
+}
+
+func (c *Coordinator) relayTLSCert(ctx context.Context, r store.Relay) *pb.WorkspaceCert {
+	if c.certs == nil {
+		return nil
+	}
+	host := RelayHost(r.URL)
+	if host == "" {
+		return nil
+	}
+	cert, err := c.certs.GetRelayTLSCert(ctx, host)
+	if err != nil || len(cert.ChainPEM) == 0 || len(cert.KeyPEM) == 0 {
+		return nil
+	}
+	var exp uint64
+	if cert.NotAfter != nil {
+		exp = uint64(cert.NotAfter.Unix())
+	}
+	return &pb.WorkspaceCert{Workspace: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
+}
+
+func (c *Coordinator) pushRelayTLSCert(_ context.Context, relayName, host string, cert *RelayTLSCert) {
+	if cert == nil || len(cert.ChainPEM) == 0 || len(cert.KeyPEM) == 0 {
+		return
+	}
+	c.mu.Lock()
+	rc := c.relays[relayName]
+	c.mu.Unlock()
+	if rc == nil {
+		return
+	}
+	var exp uint64
+	if cert.NotAfter != nil {
+		exp = uint64(cert.NotAfter.Unix())
+	}
+	wc := &pb.WorkspaceCert{Workspace: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
+	_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_WorkspaceCerts{WorkspaceCerts: &pb.WorkspaceCerts{Certs: []*pb.WorkspaceCert{wc}}}})
 }
 
 func (c *Coordinator) workspaceCert(ctx context.Context, ws store.Workspace) *pb.WorkspaceCert {
@@ -629,7 +677,8 @@ func (c *Coordinator) handlePresence(ctx context.Context, relay string, p *pb.Re
 	}
 }
 
-// RenewLoop re-issues membership certificates before they expire.
+// RenewLoop re-issues membership certificates and relay identity certificates
+// before they expire.
 func (c *Coordinator) RenewLoop(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -646,6 +695,16 @@ func (c *Coordinator) RenewLoop(ctx context.Context) {
 				due = append(due, []byte(k))
 			}
 		}
+		var dueRelays []string
+		relayRenewAfter := c.relayTTL / 2
+		if relayRenewAfter <= 0 {
+			relayRenewAfter = 12 * time.Hour
+		}
+		for name := range c.relays {
+			if time.Since(c.relayIssued[name]) >= relayRenewAfter {
+				dueRelays = append(dueRelays, name)
+			}
+		}
 		c.mu.Unlock()
 		for _, k := range due {
 			n, ws, err := c.st.GetNodeByKey(ctx, k)
@@ -655,6 +714,9 @@ func (c *Coordinator) RenewLoop(ctx context.Context) {
 			groups, _ := c.st.ListGroups(ctx, ws.Name)
 			certs := c.memberships(ctx, ws, n, groups)
 			c.deliver(ws, k, &pb.ControlMessage{Msg: &pb.ControlMessage_Update{Update: &pb.Update{Memberships: certs}}})
+		}
+		for _, name := range dueRelays {
+			c.pushRelayState(ctx, name)
 		}
 	}
 }

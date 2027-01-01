@@ -175,11 +175,11 @@ func TestCertManagerPicksTheProviderByDomain(t *testing.T) {
 			t.Errorf("ProviderFor(%s) = %q, want %q", domain, got, want)
 		}
 	}
-	is, name, err := m.issuerFor(store.Workspace{Name: "home", BaseDomain: "home.agent.mryao.org"})
+	is, name, err := m.issuerFor(context.Background(), store.Workspace{Name: "home", BaseDomain: "home.agent.mryao.org"})
 	if err != nil || name != "cloudflare" || is != Issuer(stubIssuer("cloudflare")) {
 		t.Fatalf("issuer for home: %v %q %v", is, name, err)
 	}
-	if _, _, err := NewCertManager(nil, nil, map[string]string{"cs.ac.cn": "route53"}, "selfsigned", nil).issuerFor(store.Workspace{Name: "x", BaseDomain: "x.cs.ac.cn"}); err == nil {
+	if _, _, err := NewCertManager(nil, nil, map[string]string{"cs.ac.cn": "route53"}, "selfsigned", nil).issuerFor(context.Background(), store.Workspace{Name: "x", BaseDomain: "x.cs.ac.cn"}); err == nil {
 		t.Fatal("a zone naming an unconfigured provider must be an error")
 	}
 }

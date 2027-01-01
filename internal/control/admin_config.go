@@ -376,6 +376,9 @@ func (a *Admin) RegisterRelay(ctx context.Context, req adminapi.RegisterRelayReq
 		return nil, err
 	}
 	r, _ = a.C.st.GetRelay(ctx, b.Name)
+	if a.C.certs != nil {
+		a.C.certs.EnsureRelay(context.Background(), r, false)
+	}
 	return adminapi.RegisterRelay201JSONResponse(a.apiRelay(ctx, r)), nil
 }
 func (a *Admin) resolveRelay(ctx context.Context, id string) (store.Relay, error) {

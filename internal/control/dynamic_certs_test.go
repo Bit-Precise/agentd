@@ -1,0 +1,339 @@
+package control
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	openapi_types "github.com/oapi-codegen/runtime/types"
+
+	"agentd/internal/adminapi"
+	"agentd/internal/identity"
+	"agentd/internal/pgtest"
+	"agentd/internal/store"
+)
+
+func TestDynamicDNSProviderAndCertificateIssuer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Setenv("AGENTSERVER_ADMIN_TOKEN", testAdminToken)
+
+	cfg, err := ParseServerConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentserverConfiguration
+domain: agentsrv.test
+listen: 127.0.0.1:0
+admin_listen: 127.0.0.1:0
+tls: { mode: selfsigned, names: ["127.0.0.1"] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateKey := []byte("0123456789abcdef0123456789abcdef")
+	st, err := store.Open(ctx, pgtest.NewDB(t), stateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	srv, err := NewServer(ctx, cfg, ServerOptions{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Hook fake ACME + in-memory DNS into the dynamic resolver so we verify the
+	// entire Admin API -> sealed PostgreSQL -> CertManager -> ACME DNS-01 chain.
+	csDNS := &memDNS{zone: "cs.ac.cn"}
+	eabKey := []byte("an HMAC key from GTS for dynamic issuer")
+	ca := newFakeACME(t, map[string][]byte{"gts-kid-1": eabKey}, csDNS)
+	var seenCreds map[string]string
+	var seenKind adminapi.DNSProviderKind
+	srv.Certs.dynamic.httpClient = ca.srv.Client()
+	srv.Certs.dynamic.propagation = time.Millisecond
+	srv.Certs.dynamic.dnsFactory = func(kind adminapi.DNSProviderKind, creds map[string]string) (DNSClient, error) {
+		seenKind = kind
+		seenCreds = creds
+		if kind != adminapi.DNSProviderKindDnspod || creds["secret_id"] != "AKID-secret" || creds["secret_key"] != "KEY-secret" {
+			return nil, fmt.Errorf("unexpected credentials: kind=%s creds=%v", kind, creds)
+		}
+		return csDNS, nil
+	}
+
+	done := make(chan struct{})
+	go func() { srv.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	cl, err := adminapi.NewClientWithResponses("http://"+srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+testAdminToken)
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Create DNS provider through the admin API.
+	dpResp, err := cl.CreateDNSProviderWithResponse(ctx, adminapi.DNSProviderWrite{
+		Name:  "dnspod-cs",
+		Kind:  adminapi.DNSProviderWriteKindDnspod,
+		Zones: []string{"CS.AC.CN."},
+		Credentials: &map[string]string{
+			"secret_id":  "AKID-secret",
+			"secret_key": "KEY-secret",
+		},
+	})
+	if err != nil || dpResp.JSON200 == nil || dpResp.JSON200.Id == nil {
+		t.Fatalf("create dns provider: %v %s", err, dpResp.Body)
+	}
+	if dpResp.JSON200.Credentials != nil {
+		t.Fatalf("credentials leaked in response: %+v", dpResp.JSON200.Credentials)
+	}
+	dpID := *dpResp.JSON200.Id
+
+	// 2. Create Certificate Issuer (GTS with EAB) through the admin API.
+	kid := "gts-kid-1"
+	hmacStr := base64.RawURLEncoding.EncodeToString(eabKey)
+	email := openapi_types.Email("ops@cs.ac.cn")
+	ciResp, err := cl.CreateCertificateIssuerWithResponse(ctx, adminapi.CertificateIssuerWrite{
+		Name:       "gts-prod",
+		Kind:       adminapi.CertificateIssuerWriteKindGoogleTrustServices,
+		Directory:  ca.srv.URL + "/directory",
+		Email:      &email,
+		EabKeyId:   &kid,
+		EabHmacKey: &hmacStr,
+	})
+	if err != nil || ciResp.JSON200 == nil || ciResp.JSON200.Id == nil {
+		t.Fatalf("create certificate issuer: %v %s", err, ciResp.Body)
+	}
+	if ciResp.JSON200.EabKeyId != nil || ciResp.JSON200.EabHmacKey != nil {
+		t.Fatalf("EAB secrets leaked in response: %+v", ciResp.JSON200)
+	}
+	ciID := *ciResp.JSON200.Id
+
+	// 3. Create an InstanceDomain bound to both the DNS provider and the issuer.
+	//    Doing this AFTER creating the provider/issuer also verifies that saving
+	//    the domain does NOT wipe the encrypted credentials from instance_settings.
+	domResp, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.CreateInstanceDomainJSONRequestBody{
+		Domain:              "agent.ucas.cs.ac.cn",
+		Default:             true,
+		DnsProviderId:       &dpID,
+		CertificateIssuerId: &ciID,
+	})
+	if err != nil || domResp.JSON201 == nil || domResp.JSON201.Id == nil {
+		t.Fatalf("create instance domain: %v %s", err, domResp.Body)
+	}
+
+	// Verify secrets are sealed at rest in PostgreSQL (no plaintext secret values).
+	rawSettings, err := st.GetInstanceSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawSettings.DNSProvidersJSON), "KEY-secret") || strings.Contains(string(rawSettings.DNSProvidersJSON), "AKID-secret") {
+		t.Fatalf("DNS provider credentials stored in plaintext: %s", rawSettings.DNSProvidersJSON)
+	}
+	if strings.Contains(string(rawSettings.CertificateIssuersJSON), hmacStr) || strings.Contains(string(rawSettings.CertificateIssuersJSON), kid) {
+		t.Fatalf("EAB secrets stored in plaintext: %s", rawSettings.CertificateIssuersJSON)
+	}
+
+	// Updating the DNS provider without resending credentials must preserve them.
+	updResp, err := cl.UpdateDNSProviderWithResponse(ctx, dpID, adminapi.DNSProviderWrite{
+		Name:  "dnspod-cs",
+		Kind:  adminapi.DNSProviderWriteKindDnspod,
+		Zones: []string{"cs.ac.cn"},
+	})
+	if err != nil || updResp.JSON200 == nil {
+		t.Fatalf("update dns provider without creds: %v %s", err, updResp.Body)
+	}
+
+	// Deleting a provider or issuer referenced by a domain must fail with 409.
+	if delDP, err := cl.DeleteDNSProviderWithResponse(ctx, dpID); err != nil || delDP.StatusCode() != http.StatusConflict {
+		t.Fatalf("delete referenced dns provider: %v %d %s", err, delDP.StatusCode(), delDP.Body)
+	}
+	if delCI, err := cl.DeleteCertificateIssuerWithResponse(ctx, ciID); err != nil || delCI.StatusCode() != http.StatusConflict {
+		t.Fatalf("delete referenced issuer: %v %d %s", err, delCI.StatusCode(), delCI.Body)
+	}
+
+	// 4. Create a workspace under the new default domain; CertManager should
+	//    automatically use the dynamic DNSProvider + CertificateIssuer to issue
+	//    an ACME certificate from fakeACME.
+	wsResp, err := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "demo"})
+	if err != nil || wsResp.JSON201 == nil {
+		t.Fatalf("create workspace: %v %s", err, wsResp.Body)
+	}
+	if wsResp.JSON201.BaseDomain != "demo.agent.ucas.cs.ac.cn" {
+		t.Fatalf("workspace base domain = %q, want demo.agent.ucas.cs.ac.cn", wsResp.JSON201.BaseDomain)
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		certRec, err := st.GetCert(ctx, "demo")
+		if err == nil && certRec.State == "ready" && certRec.Issuer == "gts-prod" {
+			checkChain(t, ca, certRec.ChainPEM, "demo.agent.ucas.cs.ac.cn")
+			break
+		}
+		if err == nil && certRec.State == "failed" {
+			t.Fatalf("certificate issuance failed: %s", certRec.LastError)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for dynamic ACME cert: %+v (%v)", certRec, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if seenKind != adminapi.DNSProviderKindDnspod || seenCreds["secret_id"] != "AKID-secret" || seenCreds["secret_key"] != "KEY-secret" {
+		t.Fatalf("dns factory saw kind=%s creds=%v", seenKind, seenCreds)
+	}
+	if ca.regs() != 1 {
+		t.Fatalf("expected 1 ACME account registration, got %d", ca.regs())
+	}
+
+	// 5. Verify CertificateIssuer reports account_status=ready and Certificate
+	//    references the dynamic issuer UUID.
+	gotCI, err := cl.GetCertificateIssuerWithResponse(ctx, ciID)
+	if err != nil || gotCI.JSON200 == nil {
+		t.Fatalf("get issuer: %v %s", err, gotCI.Body)
+	}
+	if gotCI.JSON200.AccountStatus == nil || *gotCI.JSON200.AccountStatus != adminapi.IssuerAccountStatusReady {
+		t.Fatalf("issuer account_status = %v, want ready", gotCI.JSON200.AccountStatus)
+	}
+	gotCert, err := cl.GetCertificateWithResponse(ctx, "workspace:demo")
+	if err != nil || gotCert.JSON200 == nil {
+		t.Fatalf("get certificate: %v %s", err, gotCert.Body)
+	}
+	if gotCert.JSON200.Issuer != ciID {
+		t.Fatalf("certificate issuer id = %q, want %q", gotCert.JSON200.Issuer, ciID)
+	}
+
+	// 6. Verify zone-matching fallback (without explicit domain binding) also
+	//    uses the dynamic DNSProvider + CertificateIssuer.
+	customBase := "lab.cs.ac.cn"
+	if w2, err := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "lab", BaseDomain: &customBase}); err != nil || w2.JSON201 == nil {
+		t.Fatalf("create lab workspace: %v %s", err, w2.Body)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		certRec, err := st.GetCert(ctx, "lab")
+		if err == nil && certRec.State == "ready" && certRec.Issuer == "gts-prod" {
+			checkChain(t, ca, certRec.ChainPEM, "lab.cs.ac.cn")
+			break
+		}
+		if err == nil && certRec.State == "failed" {
+			t.Fatalf("lab cert failed: %s", certRec.LastError)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for lab cert: %+v (%v)", certRec, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// ACME account must still be reused (no second registration with spent EAB).
+	if ca.regs() != 1 {
+		t.Fatalf("expected ACME account reuse (1 reg), got %d", ca.regs())
+	}
+
+	// Sanity check raw JSON doesn't contain unmasked fields when fetched via list API.
+	listDP, err := cl.ListDNSProvidersWithResponse(ctx)
+	if err != nil || listDP.JSON200 == nil || len(*listDP.JSON200) != 1 {
+		t.Fatalf("list dns providers: %v %s", err, listDP.Body)
+	}
+	b, _ := json.Marshal(listDP.JSON200)
+	if strings.Contains(string(b), "AKID-secret") || strings.Contains(string(b), "enc:v1:") {
+		t.Fatalf("list dns providers leaked secret: %s", b)
+	}
+
+	// 7. Registering a relay under cs.ac.cn must automatically issue a public
+	//    TLS certificate for the relay's own hostname through the same ACME
+	//    DNS-01 + GTS EAB issuer and expose it via /certificates.
+	relayKey, _ := identity.GenerateKey()
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{
+		Name:      "relay-1",
+		PublicKey: identity.EncodeKey(identity.Public(relayKey)),
+		Url:       "https://relay-1.agent.ucas.cs.ac.cn",
+	}); err != nil || r.JSON201 == nil {
+		t.Fatalf("register relay: %v %s", err, r.Body)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for {
+		rc, err := srv.Certs.GetRelayTLSCert(ctx, "relay-1.agent.ucas.cs.ac.cn")
+		if err == nil && len(rc.ChainPEM) > 0 && rc.Issuer == "gts-prod" {
+			// Verify the leaf cert is issued by fakeACME for relay-1.agent.ucas.cs.ac.cn.
+			blk, _ := pem.Decode(rc.ChainPEM)
+			if blk == nil {
+				t.Fatalf("invalid relay cert PEM")
+			}
+			leaf, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(ca.caCert)
+			if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "relay-1.agent.ucas.cs.ac.cn", Roots: roots}); err != nil {
+				t.Fatalf("relay TLS cert does not verify: %v", err)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for relay TLS cert: %+v (%v)", rc, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	gotRelayCert, err := cl.GetCertificateWithResponse(ctx, "relay-tls:relay-1")
+	if err != nil || gotRelayCert.JSON200 == nil || gotRelayCert.JSON200.State != adminapi.CertificateStateReady {
+		t.Fatalf("get relay TLS cert via API: %v %s", err, gotRelayCert.Body)
+	}
+	if gotRelayCert.JSON200.Subject == nil || *gotRelayCert.JSON200.Subject != "relay-1.agent.ucas.cs.ac.cn" || gotRelayCert.JSON200.Issuer != ciID {
+		t.Fatalf("unexpected relay TLS cert view: %+v", gotRelayCert.JSON200)
+	}
+	if ca.regs() != 1 {
+		t.Fatalf("relay cert should reuse ACME account (1 reg), got %d", ca.regs())
+	}
+}
+
+func TestDynamicDNSProviderValidation(t *testing.T) {
+	_, cl := startServer(t)
+	ctx := context.Background()
+
+	// Missing credentials rejected.
+	if r, err := cl.CreateDNSProviderWithResponse(ctx, adminapi.DNSProviderWrite{
+		Name:  "dp-empty",
+		Kind:  adminapi.DNSProviderWriteKindDnspod,
+		Zones: []string{"cs.ac.cn"},
+	}); err != nil || r.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("missing creds: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+
+	// Missing secret_key for DNSPod rejected.
+	if r, err := cl.CreateDNSProviderWithResponse(ctx, adminapi.DNSProviderWrite{
+		Name:        "dp-half",
+		Kind:        adminapi.DNSProviderWriteKindDnspod,
+		Zones:       []string{"cs.ac.cn"},
+		Credentials: &map[string]string{"secret_id": "only-id"},
+	}); err != nil || r.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("half dnspod creds: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+
+	// Half EAB rejected.
+	kid := "kid-only"
+	if r, err := cl.CreateCertificateIssuerWithResponse(ctx, adminapi.CertificateIssuerWrite{
+		Name:      "gts-half",
+		Kind:      adminapi.CertificateIssuerWriteKindGoogleTrustServices,
+		Directory: GoogleTrustServices,
+		EabKeyId:  &kid,
+	}); err != nil || r.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("half EAB: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+
+	// Non-HTTPS directory rejected.
+	if r, err := cl.CreateCertificateIssuerWithResponse(ctx, adminapi.CertificateIssuerWrite{
+		Name:      "bad-dir",
+		Kind:      adminapi.CertificateIssuerWriteKindLetsEncrypt,
+		Directory: "http://acme.test/directory",
+	}); err != nil || r.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("http directory: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+}

@@ -215,6 +215,13 @@ func (b keybox) openKey(sealed []byte) (ed25519.PrivateKey, error) {
 	return ed25519.NewKeyFromSeed(seed), nil
 }
 
+// Seal encrypts plain with the store's state key (AES-256-GCM), or wraps it
+// unencrypted when no state key is configured.
+func (s *Store) Seal(plain []byte) []byte { return s.box.seal(plain) }
+
+// Open decrypts a value previously produced by Seal.
+func (s *Store) Open(sealed []byte) ([]byte, error) { return s.box.open(sealed) }
+
 // ServerKey returns agentserver's own key, creating it on first use.
 func (s *Store) ServerKey(ctx context.Context) (ed25519.PrivateKey, error) {
 	var sealed []byte

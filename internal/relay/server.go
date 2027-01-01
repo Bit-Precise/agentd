@@ -192,10 +192,17 @@ func (s *Server) wellKnown(w http.ResponseWriter, r *http.Request) {
 }
 
 // tlsConfig dispatches by SNI: the relay's own name (or none) gets the
-// relay certificate; a served workspace's service names get its wildcard
+// relay certificate (preferring an ACME certificate pushed by agentserver over
+// the local fallback); a served workspace's service names get its wildcard
 // certificate; anything else fails the handshake.
 func (s *Server) tlsConfig() *tls.Config {
-	own := s.TLS.TLSConfig(nil)
+	own := s.TLS.TLSConfig(func(h *tls.ClientHelloInfo) *tls.Certificate {
+		name := strings.ToLower(strings.TrimSuffix(h.ServerName, "."))
+		if name == "" {
+			name = strings.ToLower(strings.TrimSuffix(s.Config.Domain, "."))
+		}
+		return s.certs.exactCert(name)
+	})
 	edge := s.Edge.tlsConfig()
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
