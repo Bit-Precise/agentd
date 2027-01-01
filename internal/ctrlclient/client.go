@@ -158,6 +158,9 @@ func (c *Client) loadCA(ctx context.Context) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if _, err := pqc.ClientTLSConfig(b, "localhost", nil); err != nil {
+			return nil, fmt.Errorf("fetch control CA: response is not a valid PEM certificate: %w", err)
+		}
 		c.mu.Lock()
 		c.caPEM = b
 		c.mu.Unlock()
