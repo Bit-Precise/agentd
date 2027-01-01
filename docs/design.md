@@ -146,7 +146,7 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
                                           │    │  • 终结节点会话与控制流               │
                                           │    └───────┬──────────────────▲───────────┘
                                           │            │                  ║ SESSION_RELAY_PEER
-                                          │            │ Noise_IK + yamux ║ (跨 Relay 一跳转发)
+                                          │            │ PQ Session+yamux ║ (跨 Relay 一跳转发)
                                           │            ▼                  ▼
                                           │    ┌──────────────┐  ┌────────────────────────────┐
                                           └───►│ laptop       │  │ relay-2 (精确域名, 纯 Hub)  │
@@ -168,7 +168,7 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 | --- | --- | --- | --- |
 | **管理面与 Join 发现**（Web / CLI / `agentd join` → `agentserver`） | HTTPS REST + OpenAPI 3 | 标准 TLS + OIDC Bearer / Admin Token / 一次性 `JoinTokenBearer` | 面向浏览器控制台、运维脚本、自动化工具与 CI |
 | **控制面内部**（`agentrelay` / `agentedge` → `agentserver`） | **gRPC（HTTP/2 + Protobuf）** | **TLS 1.3 `X25519MLKEM768` + `ML-DSA-65`**（直连/`TLSRoute` 走 mTLS，七层 `GRPCRoute`/CDN 走短期签名 Bearer） | 复用 Protobuf 消息（含二进制密钥/签名/PEM）、原生 Unary 负载均衡 + Server-Streaming `Watch`、后量子安全与 K8s 风格权限硬隔离 |
-| **数据面与节点接入**（`agentd → Relay`、`Edge → Relay`、`Relay ↔ Relay`、`agentd ↔ agentd`） | **`Noise_IK + yamux`**（跑在 `ws` / `xhttp` / `httpupgrade` / `p2p` 之上） | 外层 TLS 1.3（自动 `X25519MLKEM768`）+ 内层 Noise_IK（Ed25519 派生 X25519）+ Ed25519ctx 流/任务签名 | 任意 TCP/TLS/SSH 字节流多路复用、可穿 CDN 与复杂防火墙、端到端来源不可伪造 |
+| **数据面与节点接入**（`agentd → Relay`、`Edge → Relay`、`Relay ↔ Relay`、`agentd ↔ agentd`） | **PQ Session（Hybrid `X25519 + ML-KEM-768`）+ `yamux`**（跑在 `ws` / `xhttp` / `httpupgrade` / `p2p` 之上） | 外层 TLS 1.3（自动 `X25519MLKEM768`）+ 内层 Hybrid `X25519 + ML-KEM-768` 密钥交换 + 双向 `ML-DSA-65` 认证 + `ML-DSA-65` 流/任务签名 | 任意 TCP/TLS/SSH 字节流多路复用、可穿 CDN 与复杂防火墙、全链路后量子抗窃听且端到端来源不可伪造 |
 
 ### 3.3 四类端到端流量路径
 
@@ -186,9 +186,9 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 每个 `agentd` 实例仅与当前主 `agentrelay` 维护**一条长连接会话**（开启可选 P2P 时可额外建立到对端节点的直连会话）：
 
 1. **Transport 层**：将 WebSocket、XHTTP 或 HTTP Upgrade 抽象为一条可靠有序的双向字节流。
-2. **Noise_IK 会话层**：在字节流上运行 `Noise_IK_25519_ChaChaPoly_BLAKE2s`（prologue `agentd/1`），即便经过 CDN 终结外层 TLS，内层通道仍完全加密且具前向保密。
+2. **后量子加密会话层（PQ Session）**：在字节流上运行 Hybrid **`X25519 + ML-KEM-768`**（FIPS 203）前向保密密钥交换 + 双向 **`ML-DSA-65`**（FIPS 204）Transcript 签名认证 + HKDF-SHA256 + ChaCha20-Poly1305（prologue `agentd/pq/v1`），即便经过 CDN 终结外层 TLS，内层通道仍具备端到端后量子保密与双向认证。
 3. **yamux 多路复用层**：在加密通道内复用两类双向流：
-   - **控制流（Stream 1，每会话一条）**：在 `agentrelay` 终结。节点发出的控制消息由 Relay 附带已认证的节点公钥，通过 gRPC `ReportNodeMessage` 转交 `agentserver`；`agentserver` 发往节点的控制消息（`Welcome`、`Update`、`PolicyUpdate`、`Notice` 等）一律封装在由 **Workspace Ed25519 私钥签名的 `Signed` 信封**内，经 `Watch` (`Deliver`) 下发给 Relay 并原样送达节点。因此 Relay 无法伪造控制面下发的任何策略、目录或证书。
+   - **控制流（Stream 1，每会话一条）**：在 `agentrelay` 终结。节点发出的控制消息由 Relay 附带已认证的节点公钥，通过 gRPC `ReportNodeMessage` 转交 `agentserver`；`agentserver` 发往节点的控制消息（`Welcome`、`Update`、`PolicyUpdate`、`Notice` 等）一律封装在由 **Workspace `ML-DSA-65` 私钥签名的 `Signed` 信封**内，经 `Watch` (`Deliver`) 下发给 Relay 并原样送达节点。因此 Relay 无法伪造控制面下发的任何策略、目录或证书。
    - **数据流（`tcp`、`task`）**：双方均可开流，每条流拥有独立窗口流控、按方向半关闭（FIN）与异常重置（RESET）。
 
 **三段式转发模型**：
@@ -207,7 +207,7 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 
 ### 3.5 实例接入与生命周期
 
-接入（`agentd join`）将一个新实例的 Ed25519 公钥登记进指定 Workspace 目录，全程无账号密码、无长期 Bearer 凭据，仅使用一次性 Join Token 与 Workspace 公钥信任根：
+接入（`agentd join --server <url> <token>`）将一个新实例的 `ML-DSA-65` 公钥登记进指定 Workspace 目录，全程无账号密码、无长期 Bearer 凭据，仅使用一次性 Join Token 与 Workspace 公钥信任根：
 
 ```
 管理员      ── Web 控制台 / REST API：签发 Join Token ────────────────────► agentserver
@@ -216,11 +216,11 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 agentd      ── GET /api/v1/join/candidates (Bearer <join-token>, 只读不消费) ─► agentserver
 agentd      ◀── {workspace, workspace_public_key, relay_candidates[]} ──── agentserver
 agentd      ── 并发探测各候选 Relay：/.well-known/agentd?workspace=<base> (用 workspace_public_key 验签并测延迟)
-agentd      ── 选择最优 Relay，发起 Noise_IK 消息 1 {时间戳, 节点公钥, join_token, 建议名} ──► 选定 Relay
+agentd      ── 选择最优 Relay，发起 PQ 握手消息 1 {X25519+ML-KEM-768, 时间戳, 节点公钥, join_token, 建议名, ML-DSA-65 签名} ──► 选定 Relay
                                                                            Relay ── gRPC Lookup(join) ──► agentserver
                                                                            事务内原子校验并消费 token、登记目录、签发 Welcome
                                                                            Relay ◀── 节点元数据 + 签名 Welcome ── agentserver
-agentd      ◀── Noise_IK 消息 2 {OK, 会话 ID, 两个名字, 角色上限} ───────── 选定 Relay
+agentd      ◀── PQ 握手消息 2 {X25519+ML-KEM-768 密文, OK, 会话 ID, 两个名字, 角色上限, ML-DSA-65 签名} ───────── 选定 Relay
 agentd      ── 开流 1（控制流）────────────────────────────────────────────► 选定 Relay
 agentd      ◀── 签名 Welcome（分流表/服务表/目录/executor/成员证书/relays/edges）── 选定 Relay
 agentd      ── Advertise（服务/executor/policy_sources/自管策略）──────────► 选定 Relay ── ReportNodeMessage ──► agentserver
@@ -253,7 +253,9 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 | **控制面认证算法** | Go 1.27 原生 `X25519MLKEM768` + `ML-DSA-65`（K8s 范式） | 零第三方密码依赖即可抵御量子「先截获后解密」与签名伪造，并按 `system:relays` / `system:edges` 实现最小权限硬隔离。 |
 | **Relay 本地状态** | 按需 gRPC `Lookup` + TTL 缓存 + `RelayInvalidate` | 路由与策略判定只存于 `agentserver` 一处，不维护复杂全量快照同步；控制面短暂波动时已缓存条目继续服务。 |
 | **域名识别顺序** | SNI 嗅探优先，Fake-IP 仅覆盖服务域名与 `via` 域名 | 非转发流量保持真实 DNS 与真实 IP；内网私有域名与无 SNI 的 SSH 依靠确定性 Fake-IP 映射工作。 |
-| **节点间流安全** | 两跳 Noise_IK 加密 + Ed25519ctx 流/任务签名（不做节点间二次加密） | 保留首段数据流水线、避免双重加密开销，同时保证任何中间组件均无法伪造发起方或篡改任务/输出。 |
+| **节点间流安全** | 两跳后量子加密会话（Hybrid `X25519 + ML-KEM-768`）+ `ML-DSA-65` 流/任务签名（不做节点间二次加密） | 保留首段数据流水线、避免双重加密开销，同时保证全链路零 Ed25519、任何中间组件均无法伪造发起方或篡改任务/输出。 |
+| **持久化异步任务系统** | PostgreSQL `async_jobs` 队列表（`SKIP LOCKED` + Lease + 三阶段状态机），不引入 Redis/MQ | 解决多副本 `agentserver` 并发执行 ACME DNS-01 签发、DNS 记录增删改与后台 GC 的竞态与重启丢任务问题，同时保持单一 PG 依赖。 |
+| **数据库 Schema 管理** | 单一幂等 `schema.sql`（`CREATE TABLE/INDEX IF NOT EXISTS`），不维护增量 migration 表 | 启动时在 PG advisory lock 事务中原子确保表结构就绪，零历史包袱、新环境即开即用。 |
 | **策略权威来源** | 提供侧按角色二选一（`local` / `server`）+ 本地 `deny` 刹车 | 小规模部署可完全自治，大规模部署可集中渲染，同时保留设备持有者的最终熔断权。 |
 | **成员分组判定** | 短期成员证书随 `StreamOpen` 出示，不在节点展开成员列表 | 成员进出组不触发全网策略重渲染，且授权判定与传输路径（中继或 P2P）完全无关。 |
 | **命令执行模型** | AST 解析后直接 `exec`，不经过 shell | 策略校验的 argv 与内核执行的 argv 严格一致，消除 shell 解析差异导致的绕过。 |
@@ -275,20 +277,21 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 
 ### 4.2 `agentserver`（无状态多副本控制面）
 
-`agentserver` 以多副本无状态模式部署，所有状态统一保存在 PostgreSQL 中，包含六个核心模块：
+`agentserver` 以多副本无状态模式部署，所有状态统一保存在 PostgreSQL 中（单一幂等 [schema.sql](file:///Users/bytedance/projects/agentd/internal/store/schema.sql)，无 migration 历史表），包含七个核心模块：
 
 - **Coordinator（目录与状态协调）**：维护 Workspace、全局用户、成员目录（公钥、名字、角色上限）、分组与组密钥、Workspace 密钥、成员证书签发/续期/吊销、服务注册表、一次性 Join Token 与审计日志。处理来自 `ReportNodeMessage` 的节点消息，并使用对应 Workspace 私钥签发 `Signed` 信封经 `Watch(Deliver)` 下发。
 - **Policy Engine（策略渲染与预检）**：存储中央策略，为每个 `policy_source: server` 的提供侧角色渲染 `(public_key | "*", allow | deny, target)` 规则并推送 `PolicyUpdate`；在 `Lookup` 请求中同时承担转发预检（受管用渲染结果，自管用节点随 `Advertise` 上报的生效策略）与 HTTP 服务边缘鉴权。
 - **Routing（路由与分流）**：评估 Workspace 路由表为 `Lookup` 选择出口节点；为各 `ingress` 节点渲染不含目的节点的分流表（开启 `reveal_to` 的 P2P 条目除外）。
-- **CertManager（自闭环 ACME 与内部证书）**：内置 Cloudflare 与 DNSPod API 3.0 的 ACME DNS-01 签发器，支持 Let's Encrypt 与 Google Trust Services（EAB），自动签发并提前 30 天续期三类证书：Workspace 通配证书 `*.<ws>`（仅推给 `agentedge`）、Relay 单域名证书 `relay-N.<domain>`（仅推给对应 `agentrelay`）以及 Workspace 签名的内部 `RelayCert` / `MembershipCert`（过半自动续签）。
+- **Async Job Queue（多副本持久化异步任务系统，`internal/jobs`）**：基于 PostgreSQL `async_jobs` 表实现的无外部中间件任务队列，使用部分唯一索引 `async_jobs_active_dedupe_idx (kind, dedupe_key) WHERE status IN ('pending', 'running')` 做全局去重、`FOR UPDATE SKIP LOCKED` + `pg_notify` 实时无锁抢占、心跳 Lease 崩溃自动接管，以及封装的三阶段状态机（`PRE_CHECK → EXECUTE → POST_CHECK`）+ `checkpoint` JSONB 落盘。统一承接 `cert.issue.workspace`、`cert.issue.relay`、`dns.upsert`、`dns.delete` 与周期性 `maintenance.gc` 任务，并通过 `/api/v1/admin/jobs` 与 Web 控制台暴露观测、重试与取消能力。
+- **CertManager（自闭环 ACME 与内部证书）**：内置 Cloudflare 与 DNSPod API 3.0 的 ACME DNS-01 签发器与通用 `DNSMutator`（支持 `UpsertRecord` / `DeleteRecordsByName`），支持 Let's Encrypt 与 Google Trust Services（ECC 默认链 `?chain_attributes=ecc` + EAB）。所有证书签发/续期统一入队至 `Async Job Queue`；ACME 账户首次注册通过 PG Advisory Lock 跨副本串行化以保护一次性 EAB 密钥；每次创建的 `_acme-challenge` TXT 记录 ID 实时写入任务 `checkpoint`，崩溃接管时在 `PRE_CHECK` 阶段自动清理残留 TXT 记录。
 - **Control Plane AuthN/Z & Lease（内部控制面服务）**：运行内置 `ML-DSA-65` 私有 CA，提供 `ControlService` gRPC 接口，负责 `Enroll` 签发与轮换短期证书/Bearer Token、执行 `system:relays` / `system:edges` 最小权限拦截、维护 PostgreSQL 租约表（Relay/Edge 存活与 `node_key → relay_name`）以及通过 `LISTEN/NOTIFY` 驱动跨副本 `Watch` 推送。
-- **Web REST & Console**：在管理端口提供严格分离的 Instance Admin API（`/api/v1/admin`）、User Workspace API（`/api/v1`）、Join Discovery API（`/api/v1/join/candidates`）、OIDC 登录流程（`/auth/*`）及由 OpenAPI 生成并内嵌的 Web 控制台。
+- **Web REST & Console**：在管理端口提供严格分离的 Instance Admin API（`/api/v1/admin`，含 `/jobs`）、User Workspace API（`/api/v1`）、Join Discovery API（`/api/v1/join/candidates`）、OIDC 登录流程（`/auth/*`，state 与加密 session 均持久化至 PostgreSQL 支持多副本）及由 OpenAPI 生成、严格基于官方 shadcn/ui 组件库构建并内嵌的 Web 控制台。
 
 ### 4.3 `agentrelay`（纯 Hub 数据面与节点接入）
 
 `agentrelay` 是纯数据面中继与节点接入点，无持久化数据库，只持有内存缓存与自身单域名 TLS 证书：
 
-- **Hub（节点会话管理）**：接受 `agentd` 的 `SESSION_NODE` 会话（Noise_IK 响应方）。握手时调 `Lookup(node)` 或 `Lookup(join)`；同一公钥新会话自动替换旧会话；节点上下线实时通过 `RenewLease` 同步至 PostgreSQL，使全网即时感知节点位置。
+- **Hub（节点会话管理）**：接受 `agentd` 的 `SESSION_NODE` 会话（PQ Session 响应方）。握手时调 `Lookup(node)` 或 `Lookup(join)`；同一公钥新会话自动替换旧会话；节点上下线实时通过 `RenewLease` 同步至 PostgreSQL，使全网即时感知节点位置。
 - **Control（控制流终结）**：终结每个节点的 Stream 1。将节点发来的 `Advertise`、`PolicyApplied`、`Pull`、`RelayReport` 与 P2P 信令附带已认证节点公钥通过 `ReportNodeMessage` 转交控制面；将 `Watch` 收到的 `Deliver`（已带 Workspace 签名）原样写入对应节点的控制流。
 - **Forwarder（流校验与拼接）**：
   - 对来自本地节点的非 HTTP 流：执行本地验签与防重放，调 `Lookup(stream)`（带 TTL 缓存）获取 `target` 与 `target_relay`；目标在本机则直接开流拼接，在远端则经 `SESSION_RELAY_PEER` 一跳转发。
@@ -304,8 +307,8 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 - **TLS 终结（仅内存持有通配证书）**：通过 gRPC `Watch` 从 `agentserver` 订阅所服务 Workspace 的通配证书 `*.<ws>`（按需加载并自动热更新），绝不落盘。按 SNI 选择证书终结客户端 TLS（支持浏览器侧协商 HTTP/2，后端统一转 HTTP/1.1）。
 - **双入口处理**：
   1. **公网 HTTPS 入口（`:443`，可选 `:80` 回 `301`）**：彻底剥离请求中外部伪造的 `X-Agentd-Peer` / `X-Agentd-Peer-Key` 头；向控制面调 `Lookup(http_service)` 核对策略（如是否允许 `public`/`*` 或边缘登录身份）并取得 `{target, target_relay}`；未授权返回统一说明页或 403。
-  2. **内部成员 HTTP 入口（仅对受信任 Relay 可达）**：接收来自 `agentrelay` 转交的成员 HTTPS/HTTP 流及其经密码学认证的成员公钥与名称；调用 `Lookup(http_service, peer_key)` 核对成员权限，通过后注入权威的 `X-Agentd-Peer: <name>` 与 `X-Agentd-Peer-Key: <pubkey>`。
-- **单向内部会话（`SESSION_EDGE`）**：Edge 按需向 `target_relay` 拨号建立 `Noise_IK + yamux` 单向会话，使用自身 Ed25519 密钥签名 `StreamOpen(from=edge, to=service_node, proto=http)`，经 `httputil.ReverseProxy` 以 HTTP/1.1 反向代理（完整支持 WebSocket 升级、保留原始 `Host`、附加 `X-Forwarded-For/Proto/Host`）。
+  2. **内部成员 HTTP 入口（`:8444`，PQ TLS 1.3 `X25519MLKEM768` + `ML-DSA-65` SPIFFE mTLS）**：面向多副本 `agentedge` ClusterIP 负载均衡，通过控制面 CA 与 SPIFFE 角色组（`relay` ↔ `edge`）互相认证（彻底避免 per-Pod 静态密钥绑定问题）。接收来自 `agentrelay` 转交的成员 HTTPS/HTTP 流及其经密码学认证的成员公钥与名称；调用 `Lookup(http_service, peer_key)` 核对成员权限，通过后注入权威的 `X-Agentd-Peer: <name>` 与 `X-Agentd-Peer-Key: <pubkey>`。
+- **单向内部会话（`SESSION_EDGE`）**：Edge 按需向 `target_relay` 拨号建立 `PQ Session + yamux` 单向会话，使用自身 `ML-DSA-65` 密钥签名 `StreamOpen(from=edge, to=service_node, proto=http)`，经 `httputil.ReverseProxy` 以 HTTP/1.1 反向代理（完整支持 WebSocket 升级、保留原始 `Host`、附加 `X-Forwarded-For/Proto/Host`）。
 - **独立运维端口**：健康检查 `/healthz`、就绪检查 `/readyz` 与 `/metrics` 绑定在独立内部运维端口（默认 `:9090`），绝不与 `:443` 上任意用户服务路径冲突。
 - **独立身份名册**：Edge 的公钥由控制面通过 `Welcome.edges` 单独下发给服务节点用于验签，**绝不混入 `Welcome.relays` 候选池**，防止 `agentd` 误将 Edge 当作可接入的 Relay。
 
@@ -315,7 +318,7 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 
 - **节点选主与切换**：每个 `agentd` 实例从 `Welcome.relays` 候选列表中按延迟探测与迟滞策略选择唯一主 Relay。主 Relay 连续失败或被管理员标记 `draining` 时，节点自动无缝切换至下一可用 Relay；节点侧永远只有一条控制/数据主会话。
 - **跨 Relay 一跳转发（`SESSION_RELAY_PEER`）**：
-  - 控制面通过 `Watch` 向所有 Relay 下发在线 Peer 名册（名称、公钥、URL、标签）。Relay 间按名册建立 `Noise_IK + yamux` 双向复用会话（任一方向拨通即可，允许仅能出站的内网 Relay 加入池中）。
+  - 控制面通过 `Watch` 向所有 Relay 下发在线 Peer 名册（名称、公钥、URL、标签）。Relay 间按名册建立 `PQ Session + yamux` 双向复用会话（任一方向拨通即可，允许仅能出站的内网 Relay 加入池中）。
   - 当源 Relay 查得 `target_relay != self` 时，将原始 `StreamOpen` 与成员证书通过 `SESSION_RELAY_PEER` 投递至 `target_relay`（最多一跳，严禁环路或多跳转发）。
   - 目的节点的验签条件中，对中继流接受 `Open.to` 为 `Welcome.relays` 中任一合法 Relay 公钥。
 - **节点迁移与非幂等请求保护**：
@@ -347,7 +350,7 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 - 内置本机 HTTP MCP Server，`agentd mcp` 提供 stdio 桥接；同步提供 CLI `agentd task exec` / `agentd task stdin`。
 - 固定工具 `agentd_list_executors()` 列出所有在线 executor；动态工具按 `<executor>__<tool>` 自动生成（如 `office__exec_command`、`office__write_stdin`）。
 - 工具参数严格裁剪，屏蔽 Codex 中与沙箱审批或解释器选择相关的危险参数；工具描述限长并强制标注来源节点前缀，防范跨节点 Prompt Injection。
-- 验证 `executor` 对 `function_call_output` 的 Ed25519ctx 签名；会话中断或验签失败一律返回明确的「结果未知」并附带 `call_id`，不静默自动重试，由调用方复用 `call_id` 触发 `executor` 去重取回。
+- 验证 `executor` 对 `function_call_output` 的 `ML-DSA-65` 签名；会话中断或验签失败一律返回明确的「结果未知」并附带 `call_id`，不静默自动重试，由调用方复用 `idempotency_key`（映射至协议 `call_id`）触发 `executor` 去重取回。
 
 ### 4.7 `agentd` 提供侧角色：`egress`、`service` 与 `executor`
 
@@ -397,8 +400,9 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 
 `agentserver` 内置完整 ACME 客户端（基于 `golang.org/x/crypto/acme`），**彻底解耦 `cert-manager` 等外部基础设施**：
 
-- **DNS 提供方（`DNSClient` 接口）**：原生支持 **Cloudflare** 与 **DNSPod（腾讯云 API 3.0 官方 Go SDK，默认线路、TTL ≥ 600）**，凭据在 PostgreSQL 中通过 `Store.Seal`（AES-256-GCM）加密落盘，写入 API 为 write-only、读取永不回显。签发时按目标域名在所有 `dns_providers[].zones` 中取最长后缀匹配选择提供方。
-- **证书签发方（`CertificateIssuer`）**：原生支持 **Let's Encrypt** 与 **Google Trust Services（GTS，支持 EAB 外部账号绑定）**。针对 GTS 单次生效的 EAB 密钥特性，进程内串行执行账号注册：先以加密保存的 ACME 账户私钥探测已有账号（`onlyReturnExisting`），不存在时才携带 EAB 注册，确保不浪费配额。
+- **DNS 提供方（`DNSClient` / `DNSMutator` 接口）**：原生支持 **Cloudflare** 与 **DNSPod（腾讯云 API 3.0 官方 Go SDK，默认线路、TTL ≥ 600）**，同时支持 ACME DNS-01 临时 TXT 增删与通用记录幂等更新/删除（`UpsertRecord`、`DeleteRecordsByName`）。凭据在 PostgreSQL 中通过 `Store.Seal`（AES-256-GCM）加密落盘，写入 API 为 write-only、读取永不回显。签发与变更时按目标域名在所有 `dns_providers[].zones` 中取最长后缀匹配选择提供方。
+- **证书签发方（`CertificateIssuer`）与跨副本防重**：原生支持 **Let's Encrypt** 与 **Google Trust Services（GTS，默认 `?chain_attributes=ecc` 链，支持 EAB 外部账号绑定）**。针对 GTS 单次生效的 EAB 密钥特性，账户注册由 **PostgreSQL Advisory Lock 跨副本串行化**：先以加密保存的 ACME 账户私钥探测已有账号（`onlyReturnExisting`），不存在时才携带 EAB 注册，确保多副本并发启动不会撞废一次性 EAB Key。
+- **三阶段持久化异步执行**：全部证书签发/续期与 DNS 记录变更均通过 `async_jobs` 队列执行（`PRE_CHECK → EXECUTE → POST_CHECK`），按 `(kind, dedupe_key)` 全局去重；DNS-01 每次创建的 TXT 记录 ID 即时记入任务 `checkpoint`，崩溃接管或重试时在 `PRE_CHECK` 自动清理残留记录，`POST_CHECK` 校验落库 PEM 与叶证书完整性后才标为 `succeeded`。
 - **按组件最小权限隔离分发**：
   1. **Workspace 通配证书 `*.<ws>`**：创建 Workspace 或变更域名时自动申请（期间 HTTP 服务状态为 `cert_pending`），到期前 30 天自动续期；经 gRPC `Watch` **仅下发至 `agentedge` 内存**，严禁下发给任何 `agentrelay`。
   2. **Relay 单域名公网 TLS 证书 `relay-N.<domain>`**：自动申请并提前 30 天续期；经 gRPC `Watch` **仅下发至对应的单个 `agentrelay`**。
@@ -448,7 +452,7 @@ default: direct
 不论来自本地文件还是 `agentserver` 下发，提供侧节点执行的策略形态严格统一：
 
 ```
-(public_key: <Ed25519 公钥 | "*">, action: allow | deny, target)
+(public_key: <ML-DSA-65 公钥 | "*">, action: allow | deny, target)
 ```
 
 | 角色 | 字面 `target` 形态（节点侧无目标组） | 执行点 |
@@ -469,19 +473,19 @@ default: direct
 
 ### 5.7 身份层级、成员证书与中央策略渲染
 
-**数据面身份层级（Ed25519）**：
+**数据面身份层级（全链路 `ML-DSA-65`，FIPS 204）**：
 
 | 层级 | 私钥持有者 | 核心用途 |
 | --- | --- | --- |
-| **节点密钥** | 各 `agentd` 实例（`node.key`） | 签 `Open`、任务与输出；派生 X25519 与 Relay / Peer 握手 |
+| **节点密钥** | 各 `agentd` 实例（`node.key`，32 B seed） | 双向 PQ 会话认证；签 `Open`、任务与输出 |
 | **组密钥** | `agentserver`（PG 密封） | 为组成员签发 `MembershipCert` |
 | **Workspace 密钥** | `agentserver`（PG 密封） | 成员唯一钉住的信任根：签发 Workspace `MembershipCert`、所有发往节点的控制消息 `Signed` 信封、以及该 Workspace 的 `RelayCert` |
-| **Relay 密钥** | 各 `agentrelay` 实例 | 派生 X25519 承接节点/Edge/Peer 会话 |
-| **Edge 密钥** | 各 `agentedge` 实例 | 派生 X25519 发起 `SESSION_EDGE`、签名发往服务节点的 `StreamOpen(proto=http)` |
+| **Relay 密钥** | 各 `agentrelay` 实例 | PQ 会话双向认证（承接节点/Edge/Peer 会话） |
+| **Edge 密钥** | 各 `agentedge` 实例 | PQ 会话发起 `SESSION_EDGE`、签名发往服务节点的 `StreamOpen(proto=http)` |
 
 **成员证书机制**：
 
-- 证书内容：`{member_pubkey, issuer_pubkey, workspace, role_caps, issued_at, expires_at, group_name}`，由组或 Workspace 私钥以 Ed25519ctx 签名。
+- 证书内容：`{member_pubkey, issuer_pubkey, workspace, role_caps, issued_at, expires_at, group_name}`，由组或 Workspace 私钥以 `ML-DSA-65` 域分离上下文签名。
 - 默认有效期 1 小时，剩余寿命过半时自动经 `Update` 续发；成员离组或被吊销时立即停发并向 Workspace 全员广播吊销记录（保留至过期时刻）。
 - 发起方开流时将所持证书附于 `StreamOpen.certs`（最多 16 份）。接收方仅校验签发者出现在自身规则中的证书，验证通过即把 `issuer_pubkey` 并入发起方身份集合。成员进出组**无需重渲染或推送任何节点的策略**。
 
@@ -499,7 +503,7 @@ default: direct
 
 | 接口面 | 协议与默认端口 | 面向调用方 | 认证方式 | 核心端点 / RPC |
 | --- | --- | --- | --- | --- |
-| **Instance Admin API** | HTTPS REST (`:7800` / `HTTPRoute`) | 平台超级管理员、Web Admin Console | `instance_admin` OIDC Bearer 或 Bootstrap `AdminToken` | `/api/v1/admin/*`（`domains`、`dns-providers`、`certificate-issuers`、`auth-providers`、`users`、`workspaces`、`nodes`、`groups`、`routes`、`policies`、`services`、`certificates`、`relays`、`edges`、`audit`） |
+| **Instance Admin API** | HTTPS REST (`:7800` / `HTTPRoute`) | 平台超级管理员、Web Admin Console | `instance_admin` OIDC Bearer 或 Bootstrap `AdminToken` | `/api/v1/admin/*`（`domains`、`dns-providers`、`certificate-issuers`、`auth-providers`、`users`、`workspaces`、`nodes`、`groups`、`routes`、`policies`、`services`、`certificates`、`relays`、`edges`、`jobs`、`audit`） |
 | **User Workspace API** | HTTPS REST (`:7800` / `HTTPRoute`) | 普通 Workspace 用户、Web User Console | OIDC Bearer（按 `owner`/`maintainer`/`member` RBAC，越权与不存在统一 404） | `/api/v1/workspaces/*`（仅返回自身有 membership 的 Workspace 及下属资源与审计） |
 | **Join Discovery API** | HTTPS REST (`:7800` / `HTTPRoute`) | `agentd join`（唯一直接调 `agentserver` 的节点请求） | `JoinTokenBearer`（只读、不消费令牌） | `GET /api/v1/join/candidates` |
 | **OIDC & Web Console** | HTTPS (`:7800` / `HTTPRoute`) | 浏览器 | OIDC Authorization Code Flow | `/auth/*`、静态 SPA、`/healthz` |
@@ -511,7 +515,7 @@ default: direct
 | --- | --- | --- | --- |
 | `GET /.well-known/agentd?workspace=<base>` | HTTPS `:443` | `agentd` | 返回 Workspace 签名的 `RelayCert`、支持协议版本与 transport 路径 |
 | `GET /healthz` | HTTPS `:443` / 内网探针 | K8s / LB | 存活与就绪检查 |
-| `/ws`、`/up`、`/x/` | HTTPS `:443`（`Noise_IK + yamux`） | `agentd` (`SESSION_NODE`)、`agentedge` (`SESSION_EDGE`)、其他 `agentrelay` (`SESSION_RELAY_PEER`) | 唯一数据面与节点控制流承载端点 |
+| `/ws`、`/up`、`/x/` | HTTPS `:443`（`PQ Session + yamux`） | `agentd` (`SESSION_NODE`)、`agentedge` (`SESSION_EDGE`)、其他 `agentrelay` (`SESSION_RELAY_PEER`) | 唯一数据面与节点控制流承载端点 |
 | STUN Binding | UDP `:3478`（可选） | 开启 P2P 的 `agentd` | 公网反射地址探测 |
 
 #### 3. `agentedge` 暴露的接口
@@ -519,7 +523,7 @@ default: direct
 | 端点 | 协议与端口 | 面向调用方 | 用途 |
 | --- | --- | --- | --- |
 | `https://<svc>.<ws>/*` | HTTPS `:443`（可选 `:80 -> 301`） | 公网浏览器 / HTTP 客户端 | SNI 终结 `*.<ws>` TLS，公网鉴权并经 `SESSION_EDGE` 反向代理至目标 Relay |
-| 内部成员 HTTP 接入端点 | mTLS / Noise 内部端口 | 仅受信任 `agentrelay` | 接收成员经 `agentd` 访问的 HTTP 服务流与已认证成员身份，注入 `X-Agentd-Peer*` 后反代交付 |
+| 内部成员 HTTP 接入端点 | `:8444`（PQ TLS 1.3 `X25519MLKEM768` + `ML-DSA-65` SPIFFE mTLS） | 仅受信任 `agentrelay` | 接收成员经 `agentd` 访问的 HTTP 服务流与已认证成员身份，支持多副本 ClusterIP 负载均衡，注入 `X-Agentd-Peer*` 后反代交付 |
 | `/healthz`、`/readyz`、`/metrics` | 内部运维端口（如 `:9090`） | K8s / Prometheus | 独立运维探针与指标，与用户服务路由完全隔离 |
 
 ### 6.2 `ControlService` gRPC 与多副本一致性
@@ -545,15 +549,17 @@ service ControlService {
 - **租约（`Lease`）**：Relay/Edge 存活状态以及 `node_key → relay_name` 在线映射持久化于 PostgreSQL 租约表，组件定期调用 `RenewLease` 续租，超期未续自动视为离线；节点秒级掉线仍由目标 Relay 返回 `TARGET_OFFLINE` 实时纠错。
 - **事件广播（`Watch` + PostgreSQL `LISTEN/NOTIFY`）**：任何状态变更（路由、策略、成员、位置、证书、名册）在 PostgreSQL 事务中原子推进单调递增版本号并触发 `NOTIFY`。任一 `agentserver` 副本均可承接 `Watch(since_version)`；组件断线或负载均衡切至其他副本时携带上次收到的 `since_version` 重连即可无缝补齐增量，无需引入 etcd 或 Redis。
 
+- **持久化异步任务队列（`async_jobs` + `SKIP LOCKED` + `LISTEN/NOTIFY`）**：ACME 证书签发/续期、DNS 记录增删改与周期 GC 统一经 PostgreSQL `async_jobs` 队列表驱动：部分唯一索引保证跨副本同资源在途任务唯一；Worker 通过 `FOR UPDATE SKIP LOCKED` 无冲突抢占并定期心跳续租；任意副本崩溃后租约过期由其他副本自动接管并回到 `PRE_CHECK` 清理 `checkpoint` 中记录的外部资源，彻底消除多副本后台任务并发竞态。
+
 ### 6.3 数据面分层与 Transport
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│ 签名层：节点签 Open / 任务请求；executor 签输出；Workspace 密钥签控制消息 Signed   │
+│ 签名层：节点用 ML-DSA-65 签 Open / 任务请求；executor 签输出；Workspace 签 Signed │
 ├───────────────────────────────────────────────────────────────────────────────┤
 │ 多路复用流层：yamux（Stream 1 = control，其余 = tcp(tls/ssh/http) / task）       │
 ├───────────────────────────────────────────────────────────────────────────────┤
-│ 加密会话层：Noise_IK_25519_ChaChaPoly_BLAKE2s（prologue: agentd/1）             │
+│ 后量子加密会话层：Hybrid X25519 + ML-KEM-768 + 双向 ML-DSA-65 + ChaCha20-Poly1305 │
 ├───────────────────────────────────────────────────────────────────────────────┤
 │ Transport 层：ws（默认）/ xhttp（packet-up 回退）/ httpupgrade / p2p（QUIC）     │
 └───────────────────────────────────────────────────────────────────────────────┘
@@ -570,9 +576,9 @@ service ControlService {
 
 ### 6.4 数据面会话、密钥派生、帧与控制消息
 
-- **单 Ed25519 密钥双用途**：节点、Relay、Edge 各自仅维护一对 Ed25519 静态密钥。用于 `Ed25519ctx` 签名时直接使用原密钥；用于 `Noise_IK` 握手时按标准派生 X25519 密钥（私钥取 `SHA-512(seed)[0:32]` clamp，公钥经 Edwards→Montgomery 映射 `BytesMontgomery()`）。
-- **握手防重放**：`ClientHello` 携带会话种类（`NODE` / `EDGE` / `RELAY_PEER` / `DIRECT`）、协议版本区间、TAI64N 单调递增时间戳与身份公钥（首次接入附 Join Token）。未在 5 秒内完成握手的连接立即断开限速。
-- **加密帧与 Rekey**：每帧为 `[u16 len][Noise transport ciphertext]`，按 16 KiB 切分；发送/接收每满 `2^20` 帧双方同步执行 Noise `Rekey()`，会话最长每 24 小时重建。
+- **全链路 `ML-DSA-65` 静态身份 + 临时混合后量子密钥交换**：节点、Relay、Edge 各自仅维护一对 `ML-DSA-65`（FIPS 204）静态密钥（32 字节 seed、1952 字节公钥、3309 字节签名，**全链路零 Ed25519、零 `flynn/noise`**）。每次建连均在会话层现场生成临时 `X25519` 密钥对与 `ML-KEM-768`（FIPS 203）封装密钥，结合双方对握手 Transcript 的 `ML-DSA-65` 双向签名完成认证，再经 `HKDF-SHA256` 派生双向 `ChaCha20-Poly1305` 传输密钥，同时具备前向保密与抗量子窃听能力。
+- **握手防重放**：握手消息 1 携带会话种类（`NODE` / `EDGE` / `RELAY_PEER` / `DIRECT`）、协议版本区间、TAI64N 单调递增时间戳与身份公钥（首次接入附 Join Token）。未在 5 秒内完成握手的连接立即断开限速。
+- **加密帧与 Rekey**：每帧为 `[u16 len][AEAD ciphertext]`，按 16 KiB 切分；发送/接收每满 `2^20` 帧双方同步通过 `HKDF-SHA256` 派生新密钥轮换（Rekey），会话最长每 24 小时重建。
 - **yamux 参数**：采用 libp2p `go-yamux v5`，初始流窗口 256 KiB 并按 RTT 自动扩展至最大 16 MiB；`ConnectionWriteTimeout` 调为 30 s；30 s yamux ping 保活；所有写错误路径统一以 `Reset()` 终止。
 - **节点控制流消息（Stream 1，Protobuf）**：
   - 下行（封装在 Workspace 密钥签名的 `Signed` 信封内，上下文 `agentd/control/v1`，含收件节点、时间窗与版本号）：`Welcome`、`Update`、`PolicyUpdate`、`AdvertiseResult`、`Notice`、`P2PInvite`、`P2PResult`。
@@ -580,7 +586,7 @@ service ControlService {
 
 ### 6.5 流的打开、签名与头部
 
-数据流首帧为 `StreamOpen{ open: SignedOpen{body, sig}, certs[] }`，其中 `sig` 为发起方用 Ed25519ctx（上下文 `agentd/open/v1`）对原始 `body` 字节的签名（先验签后反序列化，无需规范化编码）。
+数据流首帧为 `StreamOpen{ open: SignedOpen{body, sig}, certs[] }`，其中 `sig` 为发起方用 `ML-DSA-65` 域分离上下文（`agentd/open/v1`）对原始 `body` 字节的签名（先验签后反序列化，无需规范化编码）。
 
 `OpenBody` 核心字段：
 
@@ -588,7 +594,7 @@ service ControlService {
 | --- | --- |
 | `kind` | `tcp` 或 `task` |
 | `workspace` | Workspace 基础域名，阻断跨 Workspace 混用 |
-| `from` | 发起方公钥（必须与 Noise 会话认证身份一致） |
+| `from` | 发起方公钥（必须与 PQ 会话认证身份一致） |
 | `to` | 下一跳公钥（节点发往主 Relay 时为该 Relay；Edge 发往服务节点时为服务节点；P2P 直连时为对端节点） |
 | `issued_at`、`nonce` | 秒级签发时间（5 分钟窗口）与 16 字节随机数，接收方在窗口内按 `(from, nonce)` 去重 |
 | `tcp` | `proto`（`tls` / `ssh` / `http`）、`domain`、`port` |
@@ -599,14 +605,14 @@ service ControlService {
 | 流类型 | 路径 | 关键绑定校验 |
 | --- | --- | --- |
 | `tcp (tls / ssh)` | `ingress → 主 Relay [→ target_relay] → egress / service(ssh)` | `to ∈ 合法 Relay`，目标节点验 `from`、成员证书与策略；`egress` 复核 SNI / `SSH-` |
-| `tcp (tls → http)` | `ingress → 主 Relay → agentedge → target_relay → service(http)` | Relay 仅传递经 Noise 认证的成员身份给 Edge；Edge 签名 `StreamOpen(from=edge, to=service_node, proto=http)`，`service` 校验 `from ∈ Welcome.edges && to == self` |
+| `tcp (tls → http)` | `ingress → 主 Relay → agentedge → target_relay → service(http)` | Relay 仅传递经 PQ 会话认证的成员身份给 Edge；Edge 签名 `StreamOpen(from=edge, to=service_node, proto=http)`，`service` 校验 `from ∈ Welcome.edges && to == self` |
 | `task` | `submitter → 主 Relay [→ target_relay] → executor` | `executor` 验 `task.executor == self` 与完整 `function_call` 签名，并对输出 `function_call_output` 签名返回 |
 
 首段数据流水线：发起方发出 `StreamOpen` 后无需等待 `Ack` 即可紧跟发送首段应用数据；接收方在策略通过前将其限制在 16 KiB 有界缓冲中，拒绝即丢弃。
 
-### 6.6 任务协议（Codex Tool Call）
+### 6.6 任务协议（Codex Tool Call & MCP 2025-06-18 规范）
 
-请求与响应直接对齐 Codex Responses API 形态（`FunctionCall` / `FunctionCallOutput`）：
+请求与响应直接对齐 Codex Responses API 形态（`FunctionCall` / `FunctionCallOutput`），并在 `submitter` MCP Server 与 `executor` 侧完整遵循 **MCP 2025-06-18 官方协议规范**：
 
 ```json
 {
@@ -625,14 +631,17 @@ service ControlService {
 }
 ```
 
-线上响应消息同时携带结构化字段（`output`、`wall_time_seconds`、`exit_code`、`session_id`、`chunk_id`、`original_token_count`），由 `submitter` 渲染为标准 Codex 文本并填入 MCP `structuredContent`。
+线上响应消息同时携带结构化字段（`output`、`wall_time_seconds`、`exit_code`、`session_id`、`chunk_id`、`original_token_count`），由 `submitter` 渲染为标准 Codex 文本并填入 MCP `structuredContent`（配套声明 `OutputSchema`）。
 
-内置两个核心工具及参数边界：
+内置四个 `executor` 工具与一个本地发现工具，均携带标准 MCP `ToolAnnotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`，由控制面策略或本地规则推导并随 `Advertise` 同步给 `submitter`）：
 
-| 工具名 | 允许参数 | 明确拒绝参数 |
+| 工具名 | 关键参数与语义 | 明确拒绝参数 / 安全约束 |
 | --- | --- | --- |
-| **`exec_command`** | `cmd`（必填）、`workdir`、`tty`（默认 `false`）、`yield_time_ms`（默认 10000，范围 250–30000）、`max_output_tokens`（默认 10000） | `shell`、`login`、`environment_id`、`justification`、`sandbox_permissions`、`additional_permissions`、`prefix_rule` |
-| **`write_stdin`** | `session_id`（必填整数）、`chars`（空串为轮询）、`yield_time_ms`（写入默认 250 上限 30000；轮询默认 5000 上限 300000）、`max_output_tokens` | 无 |
+| **`exec_command`** | `cmd`（必填）、`workdir`、`tty`（默认 `false`）、`yield_time_ms`（默认 10000，范围 250–30000）、`max_output_tokens`（默认 10000）、`idempotency_key`（MCP 侧映射为协议 `call_id` 触发 `(from, call_id)` 去重） | `shell`、`login`、`environment_id`、`justification`、`sandbox_permissions`、`additional_permissions`、`prefix_rule` |
+| **`write_stdin`** | `session_id`（必填整数）、`chars`（空串为轮询）、`yield_time_ms`（写入默认 250 上限 30000；轮询默认 5000 上限 300000）、`max_output_tokens` | 仅当命中规则显式开启 `stdin: true` 时允许 |
+| **`list_sessions`** | 只读列出该 `executor` 上属于当前调用方的活跃会话列表（`readOnlyHint: true`） | 严格按调用方公钥隔离，仅见自有会话 |
+| **`cancel_session`** | 按 `session_id` 主动终止卡死或超时的运行中会话（`SIGTERM → SIGKILL`） | 仅可取消当前调用方发起的会话 |
+| **`agentd_list_executors`**（MCP 固定内置） | 无参查询当前 Workspace 所有在线 `executor` 及其工具清单与 `ToolAnnotations` | 只读（`readOnlyHint: true`） |
 
 协议不硬编码工具名集合，未来可直接扩展 `apply_patch` 或远端 MCP 工具。
 
@@ -650,7 +659,7 @@ service ControlService {
 
 P2P 是可选的第四种 Transport（`p2p.enabled: false` 默认关闭，两端均开启且控制面校验存在允许关系才触发），中继路径始终作为默认与兜底路径：
 
-- **协议栈复用**：信令、STUN 候选地址收集、探测与 QUIC（ALPN `agentd-p2p/1`，临时自签 TLS 不承担认证）全部封装在 `p2p` transport 内部，对上仍只交出一条字节流 `Conn`；其上完全复用 `Noise_IK`（`session_kind = DIRECT`）与 `yamux`（25 s 保活、5 分钟无流自动回收、开新流前 10 s 静默探活 ping）。HTTP 服务始终经 `agentedge`，不走 P2P。
+- **协议栈复用**：信令、STUN 候选地址收集、探测与 QUIC（ALPN `agentd-p2p/1`，临时自签 TLS 不承担认证）全部封装在 `p2p` transport 内部，对上仍只交出一条字节流 `Conn`；其上完全复用后量子加密会话层（`session_kind = DIRECT`）与 `yamux`（25 s 保活、5 分钟无流自动回收、开新流前 10 s 静默探活 ping）。HTTP 服务始终经 `agentedge`，不走 P2P。
 - **单一 UDP 套接字与探测**：每个开启 P2P 的实例仅开一个 UDP 套接字（TUN 模式下绑定物理口）复用 STUN 查询、探测与 QUIC（`quic-go` 将首字节高两位为 0 的 STUN 报文交还上层）。探测报文采用 RFC 8489 STUN Binding + `USERNAME(invite_id)` + `MESSAGE-INTEGRITY-SHA256(punch_key)`，既防扫描放大又可在探测中学习对称 NAT 的 `prflx` 地址。
 - **按次交换信令**：`agentserver` 作为会合点校验双方在线、均开启 P2P 且至少单向策略有 `allow`（限速每对节点 10 s 一次），通过 `P2PConnect → P2PInvite → P2PCandidates → P2PInvite` 按次交换候选地址，**不落盘、不常驻保存候选地址**。
 - **流放置与 `reveal_to`**：任务（`task.executor`）与 SSH 服务（服务表）天然知晓目的节点；Egress 路由默认不暴露出口，仅当路由项显式设置 `reveal_to: true` 时在分流表中附带目的节点公钥以启用直连。直连开流失败立即透明回退中继路径一次。
@@ -667,7 +676,7 @@ P2P 是可选的第四种 Transport（`p2p.enabled: false` 默认关闭，两端
 | **`agentserver`** | 目录、用户、分组、路由表、策略、服务定义、节点在线位置、查询元数据、全部加密保存的密钥 | 任何数据面字节流（不在数据路径上）；不能伪造任何 `agentd` 节点签名（无节点私钥） |
 | **`agentedge`** | 仅所服务 Workspace 的通配证书私钥（内存）；经由它终结的 HTTP 服务明文 | 节点控制流、Join Token、其他非 HTTP 流量（Egress/SSH/Task）；**硬性禁止**消费 Join Token、上报节点状态或调用 `ReportNodeMessage` |
 | **`agentrelay`** | 所连节点会话、控制流内容、非 HTTP 流的元数据与密文（TLS/SSH）及任务明文 | **零 Workspace 通配 HTTPS 私钥**（硬性禁止读取）；不能伪造 Workspace 签名的控制消息、不能伪造节点 `Open`/任务/输出签名、不能将任务或服务流改道至签名绑定外的节点 |
-| **CDN（可选）** | 外部连接元数据 | 节点与 Relay 间的 Noise_IK 密文 |
+| **CDN（可选）** | 外部连接元数据 | 节点与 Relay 间的后量子加密会话密文 |
 | **消费侧 / 提供侧节点** | 自身参与的流 | 节点间互不信任；提供侧仅凭独立验签与生效策略决定是否放行 |
 
 ### 7.2 控制面后量子认证与授权（Kubernetes 范式）
@@ -689,7 +698,7 @@ P2P 是可选的第四种 Transport（`p2p.enabled: false` 默认关闭，两端
 | **`system:relays`** | `spiffe://<domain>/relay/<name>` | `Enroll`（自续签）、`Lookup`（节点/Join/选路预检/自身证书）、`ReportNodeMessage`、`RenewLease`（仅限汇报自身 `<name>`）、`Watch`（仅限自身单域名 TLS、`RelayCert`、`RelayInvalidate`、`Deliver`、Edge/Peer 名册） | **严禁读取任何 Workspace 通配证书 `*.<ws>` 私钥**；严禁汇报或覆盖其他 Relay 的租约 |
 | **`system:edges`** | `spiffe://<domain>/edge/<name>` | `Enroll`（自续签）、`Lookup`（仅限 HTTP Service 鉴权与选路）、`RenewLease`（仅限汇报自身 `<name>` 存活）、`Watch`（仅限 `WorkspaceCerts`、`RelayInvalidate`、在线 Relay 名册） | **严禁消费 Join Token**；严禁上报节点在线状态；严禁调用 `ReportNodeMessage` |
 
-*数据面后量子说明*：`agentd` 外层 HTTPS Transport 已在 Go 1.27 下自动启用 TLS 1.3 `X25519MLKEM768` 抗量子窃听；节点级 `StreamOpen` 与 `agentd://<指纹>` 的签名算法演进列于第 9 节。
+*全链路后量子说明*：`agentd` 已彻底移除 Ed25519 与 `flynn/noise`，从外层 HTTPS TLS 1.3（`X25519MLKEM768`）、控制面 gRPC / `Relay ↔ Edge` 通道（`X25519MLKEM768` + `ML-DSA-65` SPIFFE mTLS）到节点数据面会话与全部协议签名（Hybrid `X25519 + ML-KEM-768` + `ML-DSA-65`）均已全链路后量子化。
 
 ### 7.3 数据面策略执行点
 
@@ -716,9 +725,9 @@ P2P 是可选的第四种 Transport（`p2p.enabled: false` 默认关闭，两端
 | --- | --- | --- | --- |
 | **控制面 `ML-DSA-65` CA 私钥** | `agentserver` PG（`state_key` 密封） | 签发 Relay/Edge 短期 mTLS 证书与 Bearer Token | 轮换 CA 根证书并重新签发内部组件凭证 |
 | **Relay / Edge `ML-DSA-65` 凭证** | 各组件内存/本地短期文件（7 天轮换） | 向 `ControlService` 认证身份 | 吊销并轮换；权限受 `system:relays` / `system:edges` 硬隔离 |
-| **节点 Ed25519 私钥** | 各 `agentd` 实例 `node.key`（0600） | 签 `Open`/任务/输出；派生 X25519 握手 | 仅影响单节点；在控制台移除该节点即即时吊销 |
-| **Relay / Edge Ed25519 私钥** | 各 Relay / Edge 主机 | 数据面 Noise 握手；Edge 签发服务流 | 在控制面注销该实例、推送名册更新即隔离 |
-| **组 / Workspace Ed25519 私钥** | `agentserver` PG（密封） | 签发成员证书、控制消息 `Signed` 信封与 `RelayCert` | 组私钥可单独轮换；Workspace 私钥轮换需提供双钥并行期并更新成员 `workspace.public_key` |
+| **节点 `ML-DSA-65` 私钥** | 各 `agentd` 实例 `node.key`（32 B seed，0600） | PQ 会话双向认证；签 `Open`/任务/输出 | 仅影响单节点；在控制台移除该节点即即时吊销 |
+| **Relay / Edge `ML-DSA-65` 私钥** | 各 Relay / Edge 主机（32 B seed） | 数据面 PQ 会话认证；Edge 签发服务流 | 在控制面注销该实例、推送名册更新即隔离 |
+| **组 / Workspace `ML-DSA-65` 私钥** | `agentserver` PG（密封） | 签发成员证书、控制消息 `Signed` 信封与 `RelayCert` | 组私钥可单独轮换；Workspace 私钥轮换需提供双钥并行期并更新成员 `workspace.public_key` |
 | **Workspace 通配 TLS 私钥** | `agentserver` PG（密封）；**仅 `agentedge` 内存** | 终结 `*.<ws>` 公网与成员 HTTPS | 立即经 ACME 吊销并重签 |
 | **Relay 单域名 TLS 私钥** | `agentserver` PG（密封）；仅对应 `agentrelay` 内存 | 终结 `relay-N.<domain>` HTTPS | 立即吊销并重签 |
 | **DNS / EAB / OIDC 凭据** | `agentserver` PG（密封，API write-only） | ACME DNS-01、公网 DNS 记录、OIDC 登录 | 使用最小 zone 权限令牌；泄露即在对应云厂商吊销轮换 |
@@ -807,7 +816,7 @@ listen_https: ":443"                                 # 公网 *.ws HTTPS 入口
 listen_http: ":80"                                   # 可选：全量 301 跳转 HTTPS
 listen_member_internal: ":8444"                      # 仅向受信任 Relay 开放的成员 HTTP 内部接入端口
 listen_ops: ":9090"                                  # /healthz, /readyz, /metrics（与用户路由隔离）
-key_file: /var/lib/agentedge/edge.key                # Ed25519 数据面密钥（用于 SESSION_EDGE 与签 StreamOpen）
+key_file: /var/lib/agentedge/edge.key                # ML-DSA-65 数据面密钥（32 B seed，用于 SESSION_EDGE 与签 StreamOpen）
 control:
   grpc_addr: "ctrl.agentsrv.example.com:8443"
   auth_mode: mtls                                    # mtls | bearer
@@ -824,7 +833,7 @@ kind: AgentrelayConfiguration
 name: relay-1
 domain: relay-1.agentsrv.example.com                 # 精确单域名（TLS 证书由控制面 ACME 签发并经 Watch 推送）
 listen: ":443"                                       # /.well-known/agentd, /healthz, /ws, /up, /x/
-key_file: /var/lib/agentrelay/relay.key              # Ed25519 数据面密钥（须持久化保存）
+key_file: /var/lib/agentrelay/relay.key              # ML-DSA-65 数据面密钥（32 B seed，须持久化保存）
 control:
   grpc_addr: "ctrl.agentsrv.example.com:8443"
   auth_mode: mtls                                    # mtls | bearer
@@ -920,7 +929,7 @@ roles:
 agentd [-i <实例名>] run                          前台运行守护进程
 agentd [-i <实例名>] service install|uninstall    安装/卸载用户级系统服务（LaunchAgent / systemd --user）
 agentd elevator install|uninstall                 安装/卸载设备级特权助手（仅 TUN 模式需要）
-agentd [-i <实例名>] join <join-token> [--name n] 加入 workspace（支持从 stdin 读取令牌）
+agentd [-i <实例名>] join --server <url> <token>  加入 workspace（先只读查询候选 Relay 并测速）
 agentd [-i <实例名>] leave                        退出 workspace（保留 node.key）
 agentd [-i <实例名>] key show                     展示密钥形式与名字形式两个 agentd:// URI
 agentd [-i <实例名>] peers                        查看目录中的节点、组与 workspace 公钥
@@ -930,7 +939,9 @@ agentd [-i <实例名>] status                       查看主 Relay、在线节
 agentd [-i <实例名>] routes                       查看当前分流表与服务列表
 agentd [-i <实例名>] task exec <exec> -- <cmd>    执行一次 exec_command
 agentd [-i <实例名>] task stdin <exec> <sid> ...  向进行中会话发送 write_stdin
-agentd [-i <实例名>] mcp                          启动 stdio MCP Server
+agentd [-i <实例名>] task sessions <exec>         列出当前调用方在目标 executor 上的活跃会话
+agentd [-i <实例名>] task cancel <exec> <sid>     主动取消指定 session_id 的运行中会话
+agentd [-i <实例名>] mcp                          启动 stdio MCP Server（遵循 MCP 2025-06-18 规范）
 
 # 服务端二进制（纯服务进程，全部运维与业务管理走 REST API 与 Web Console）
 agentserver run [-c config.yaml]
@@ -949,39 +960,40 @@ agentrelay version
 
 - **语言与运行时**：Go 1.27+（零第三方依赖原生使用 `crypto/mlkem`、`crypto/mldsa`、`crypto/x509`、`crypto/tls`）。
 - **核心依赖**：
-  - 控制面 RPC：`google.golang.org/grpc` + Protobuf；存储：`jackc/pgx`（PostgreSQL + `LISTEN/NOTIFY`）。
-  - 数据面密码学：`github.com/flynn/noise`（Noise_IK）、标准库 `crypto/ed25519`（Ed25519ctx）、`filippo.io/edwards25519`（X25519 派生）；多路复用：libp2p `go-yamux v5`。
+  - 控制面 RPC：`google.golang.org/grpc` + Protobuf；存储：`jackc/pgx`（PostgreSQL + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED` 异步任务队列 + 幂等 `schema.sql`）。
+  - 全链路后量子密码学：零第三方加密库，全部基于 Go 1.27 标准库 `crypto/mlkem`（`ML-KEM-768`）、`crypto/mldsa`（`ML-DSA-65`）、`crypto/ecdh`（`X25519`）、`crypto/hkdf`、`crypto/tls`（`X25519MLKEM768`）与 `golang.org/x/crypto/chacha20poly1305`；多路复用：libp2p `go-yamux v5`。
   - 网络与 TUN：gVisor netstack + `wireguard-go/tun` + `miekg/dns`；QUIC：`quic-go`。
   - 证书与 DNS：`golang.org/x/crypto/acme` + Cloudflare API + `tencentcloud-sdk-go`（DNSPod API 3.0）。
-  - API 与前端：`oapi-codegen` strict server + OpenAPI 生成的 TypeScript / shadcn Web Console；MCP：官方 Go SDK；命令解析：`mvdan.cc/sh/v3/syntax`。
+  - API 与前端：`oapi-codegen` strict server + OpenAPI 派生的 TypeScript / 严格官方 shadcn/ui（Tailwind v4）Web Console；MCP：官方 Go SDK（MCP 2025-06-18）；命令解析：`mvdan.cc/sh/v3/syntax`。
 
 仓库布局：
 
 ```
 cmd/agentd               客户端守护进程、CLI 与 elevator 入口
-cmd/agentserver          无状态多副本控制面（REST + Console + gRPC ControlService）
+cmd/agentserver          无状态多副本控制面（REST + Console + gRPC ControlService + Async Jobs）
 cmd/agentedge            无状态多副本 HTTP 服务边缘
 cmd/agentrelay           纯 Hub 节点中继
 internal/transport       ws / xhttp / httpupgrade / p2p 统一字节流抽象
-internal/session         Noise_IK、分帧、Rekey、yamux、保活、重连、Signed 信封验签
-internal/wire            Protobuf 编解码、Ed25519ctx 签名与防重放窗口
-internal/pqc             控制面 ML-DSA-65 CA、CSR、mTLS 配置与短期 Bearer 签发/验证
-internal/identity        节点 Ed25519 密钥与 X25519 派生、目录、join、RelayCert 验证
+internal/session         Hybrid X25519+ML-KEM-768 + 双向 ML-DSA-65 握手、AEAD 分帧、Rekey、yamux、保活、重连
+internal/wire            Protobuf 编解码、ML-DSA-65 域分离签名与防重放窗口
+internal/pqc             控制面与内部通道 ML-DSA-65 CA、CSR、SPIFFE mTLS 配置与短期 Bearer 签发/验证
+internal/identity        ML-DSA-65 静态密钥（32 B seed）、目录、动态 Relay 发现 join、RelayCert 验证
+internal/jobs            PostgreSQL 持久化三阶段（PRE_CHECK → EXECUTE → POST_CHECK）异步任务引擎
 internal/sniff           TLS ClientHello / SSH 首行 / QUIC Initial 解析
 internal/ingress         dispatcher、HTTP/SOCKS5/connect、TUN(netstack)、Fake-IP DNS、决策日志
 internal/elevator        跨平台特权助手（macOS / Linux / Windows）
 internal/egress          egress 策略、解析拨号、协议复核
 internal/service         节点侧 HTTP 反代与 SSH 透传
-internal/task            Codex tool call、AST 命令解析、策略执行、去重与审计
-internal/mcp             submitter MCP Server 与动态工具生成
-internal/control         coordinator、routing、policy 渲染/预检、ACME CertManager、gRPC ControlService、Lease/Watch、REST API
-internal/edge            无状态 HTTP 边缘：SNI TLS 终结、公网/成员双入口、SESSION_EDGE 拨号与反代
+internal/task            Codex tool call（exec/stdin/sessions/cancel）、AST 命令解析、MCP ToolAnnotations、去重与审计
+internal/agent           端侧守护进程编排、动态 join、stdio MCP 2025-06-18 Server 与配置热重载
+internal/control         coordinator、routing、policy 渲染/预检、ACME/DNS 异步任务处理器、gRPC ControlService、Lease/Watch、REST API
+internal/edge            无状态 HTTP 边缘：SNI TLS 终结、公网/成员双入口（:8444 PQ mTLS）、SESSION_EDGE 拨号与反代
 internal/relay           纯 Hub：节点会话、控制流终结、Forwarder、SESSION_RELAY_PEER、答案缓存、STUN
-internal/store           PostgreSQL 持久化、AES-256-GCM 密钥盒、Lease、事件版本号与审计
+internal/store           PostgreSQL 单一幂等 schema.sql、AES-256-GCM 密钥盒、Lease、async_jobs 队列、事件版本号与审计
 internal/sim             单进程多组件全链路仿真与集成测试框架
 proto/agentd/v1          wire.proto（数据面）与 control.proto（ControlService gRPC）
 deploy/helm/agentd       Kubernetes Helm Chart（多副本 agentserver、多副本 agentedge、独立 Relay 实例与 Gateway API 路由）
-docs/                    design.md、protocol.md、OpenAPI 规范与配置参考
+docs/                    design.md、protocol.md、architecture-comparison-and-methodology.md、OpenAPI 规范与配置参考
 ```
 
 ### 8.6 部署与运维要点

@@ -13,8 +13,8 @@
 | **核心使命** | 内网大规模运维/业务工作流（DAG）编排、原子执行与容灾 | 跨异构/NAT 网络的受控隧道（TLS/SSH）、服务暴露与安全远端任务执行 |
 | **信任假设** | 数据中心内网可信边界 + 统一网关（Cerberus）鉴权 | **零信任公网边界**：全链路后量子密码认证（`ML-DSA-65` + `X25519/ML-KEM-768`），控制面与数据面职责硬隔离 |
 | **核心抽象** | `Job / Topology / Activity`（静态）↔ `*Instance`（运行时） | `Workspace / Node / Group / Route / Policy`（控制面元数据）↔ `Lease / Session / Stream / TaskCall`（运行时） |
-| **调度/转发模式** | 内存协程池 + 异步事件驱动（摒弃外置 MQ） | PG `LISTEN/NOTIFY` + 按需 gRPC `Lookup`（TTL 缓存 + 失效广播，摒弃 etcd/Redis/MQ） |
-| **最小化依赖原则** | 强依赖仅 RDS + Redis；ES / Bytedoc 为弱依赖 | 强依赖仅 **PostgreSQL**；无 Redis / etcd / MQ，内嵌后量子 CA 与 ACME 客户端 |
+| **调度/转发模式** | 内存协程池 + 异步事件驱动（摒弃外置 MQ） | PG `LISTEN/NOTIFY` + `async_jobs`（`FOR UPDATE SKIP LOCKED`）+ 按需 gRPC `Lookup`（TTL 缓存 + 失效广播，摒弃 etcd/Redis/MQ） |
+| **最小化依赖原则** | 强依赖仅 RDS + Redis；ES / Bytedoc 为弱依赖 | 强依赖仅 **PostgreSQL**（单一幂等 `schema.sql`，无 migration 表）；无 Redis / etcd / MQ，内嵌后量子 CA、ACME 客户端与持久化异步任务队列 |
 
 ### 1.2 agentd 四大核心设计原则
 
@@ -51,8 +51,8 @@ flowchart TB
         Edge["agentedge x N (无状态, 仅持 *.<ws> 证书)"]
     end
 
-    subgraph ControlLayer["核心控制面 (对标 Athena)"]
-        Server["agentserver x N (无状态控制面 / REST / OIDC / ACME)"]
+    subgraph ControlLayer["核心控制面 (对标 Athena + Chronos)"]
+        Server["agentserver x N (无状态控制面 / REST / OIDC / Async Job Workers)"]
     end
 
     subgraph DataLayer["中继与执行面 (对标 Sisyphus)"]
@@ -61,7 +61,7 @@ flowchart TB
     end
 
     subgraph Storage["单一强依赖存储"]
-        PG[("PostgreSQL (元数据 + 租约 + LISTEN/NOTIFY + 审计)")]
+        PG[("PostgreSQL (元数据 + 租约 + async_jobs + LISTEN/NOTIFY + 审计)")]
     end
 
     Browser -->|HTTPS *.<ws>| GW --> Edge
@@ -81,9 +81,9 @@ flowchart TB
 | 架构层级 | Athena 模块 | agentd 对应组件 | 核心职责与边界 |
 | --- | --- | --- | --- |
 | **统一入口与边缘鉴权** | **Cerberus** | **Gateway + `agentedge` + `agentserver` REST** | 协议终结、身份认证（OIDC / SPIFFE mTLS / JoinTokenBearer）、租户/服务路由、多副本无状态转发 |
-| **核心控制与状态机** | **Athena** | **`agentserver`（Coordinator + ControlGRPC）** | 领域元数据管理、租约与在线视图、路由评估、策略渲染与预检、事件广播、ACME 证书自动化 |
-| **执行与转发载体** | **Sisyphus** | **`agentrelay`（转发）+ `agentd` Provider（执行）** | `agentrelay` 承接长连接与 1-hop 路由转发；`agentd` 的 `egress / service / executor` 实际执行网络拨号、本地反代与 AST 校验命令执行 |
-| **延时与周期驱动** | **Chronos** | **尚未独立（当前散落于内存循环）** | 成员证书轮换、ACME 续期、租约 GC、`control_events` / `audit_events` 归档清理、长任务超时控制（**重点缺口，见第四章**） |
+| **核心控制与状态机** | **Athena** | **`agentserver`（Coordinator + ControlGRPC）** | 领域元数据管理、租约与在线视图、路由评估、策略渲染与预检、事件广播、Admin/User REST 与 shadcn/ui 控制台 |
+| **执行与转发载体** | **Sisyphus** | **`agentrelay`（转发）+ `agentd` Provider（执行）** | `agentrelay` 承接长连接与 1-hop 路由转发；`agentd` 的 `egress / service / executor` 实际执行网络拨号、本地反代与遵循 MCP 2025-06-18 规范的 AST 校验命令执行 |
+| **异步任务与周期驱动** | **Chronos + EncapsulateTopology** | **`internal/jobs`（PG `async_jobs` 三阶段异步任务引擎）** | 基于 PG `FOR UPDATE SKIP LOCKED` + Lease + `PRE_CHECK → EXECUTE → POST_CHECK` 状态机，统一承载 ACME 证书签发/续期、DNS 记录增删改与 `maintenance.gc` 后台清理 |
 
 ---
 
@@ -115,7 +115,7 @@ erDiagram
 | --- | --- | --- | --- | --- |
 | **静态元数据** | `Workspace`, `Group`, `Route`, `PolicyStatement`, `User`, `WorkspaceMember` | PostgreSQL 主表 | 低（管理面写） | 所有名称满足 RFC 1123 label；Workspace/Group 私钥必须经 `state_key` AES-256-GCM 密封；`routes_version` / `directory_version` 单调递增 |
 | **凭据与资产** | `ControlCA`, `WorkspaceCert`, `ACMEAccount`, `JoinToken`, `RelayToken` | PostgreSQL | 低–中 | 一次性令牌仅存 `SHA-256(token)`，事务内 `UPDATE ... WHERE used_at IS NULL` 原子消费；`ControlCA` 与证书私钥密封存储 |
-| **运行时态** | `ComponentLease`, `NodeLease`, `ControlEvent`, `OIDCState`, `OIDCSession` | PostgreSQL（TTL 表） | 高（心跳/流转） | `expires_at > now()` 定义唯一存活真源；`control_events.version` 严格全局单调递增 |
+| **运行时态** | `ComponentLease`, `NodeLease`, `ControlEvent`, `OIDCState`, `OIDCSession`, `AsyncJob` | PostgreSQL（TTL / 队列表） | 高（心跳/流转/异步执行） | `expires_at > now()` 定义唯一存活真源；`control_events.version` 严格全局单调递增；`async_jobs` 通过部分唯一索引 `(kind, dedupe_key) WHERE status IN ('pending','running')` 保证全局在途唯一 |
 | **端侧瞬态** | `Session`, `Stream`, `ExecSession`（`TaskCall`） | `agentrelay` / `agentd` 内存 | 极高 | 仅单节点/单会话局部有效；节点断线或重启后不要求恢复中断的 TCP 流，但任务须按 `(from, call_id)` 幂等去重 |
 
 ### 3.2 核心生命周期状态机
@@ -138,25 +138,53 @@ stateDiagram-v2
     Removed --> Discovering : 使用新 Join Token 重新加入
 ```
 
-#### 3.2.2 原子任务调用状态机（TaskCall Lifecycle — 对标 Athena `ActivityInstance`）
+#### 3.2.2 持久化异步任务三阶段状态机（AsyncJob Lifecycle — 对标 Athena `EncapsulateTopology`）
 
-> 当前 `agentd` 的 `TaskCall` 仅覆盖单次 `exec_command` / `write_stdin` 交互，尚未形成像 Athena 那样可持久化、可暂停/恢复/重试/全封装的编排状态机。下图同时标出**现有路径**与**演进目标（虚线语义）**：
+控制面所有带外部副作用的长耗时操作（ACME 证书签发/续期、DNS 记录增删改、周期性垃圾回收）已统一收口至 `internal/jobs` 的三阶段封装状态机：
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Submitted : submitter 签发 StreamOpen(KIND_TASK)
+    [*] --> Pending : EnqueueAsyncJob (按 kind+dedupe_key 唯一去重 + pg_notify)
+    Pending --> PreCheck : Worker FOR UPDATE SKIP LOCKED 抢占 + 获得 Lease
+    PreCheck --> Succeeded : skip=true (幂等短路: 证书仍有效或目标已删)
+    PreCheck --> Execute : 前置校验通过 + 清理 checkpoint 中残留外部资源
+    Execute --> PostCheck : 完成核心变更 (外部资源 ID 实时落盘 checkpoint)
+    PostCheck --> Succeeded : 核验结果收敛 (PEM/叶证书有效) + 广播 WatchEvent
+    PreCheck --> Pending : 可重试错误 (指数退避, attempt < max_attempts)
+    Execute --> Pending : 可重试错误 (回退至 pre_check 重新校验并清理)
+    PostCheck --> Pending : 可重试错误 (回退至 pre_check)
+    PreCheck --> Dead : Permanent 错误或重试耗尽
+    Execute --> Dead : Permanent 错误或重试耗尽
+    PostCheck --> Dead : Permanent 错误或重试耗尽
+    Pending --> Cancelled : Admin CancelJob
+    Execute --> Cancelled : Admin CancelJob (心跳检测租约丢失立即取消 ctx)
+    Dead --> Pending : Admin RetryJob (重置 attempt=0, phase=pre_check)
+    Cancelled --> Pending : Admin RetryJob
+    Succeeded --> [*]
+```
+
+#### 3.2.3 原子任务调用状态机（TaskCall Lifecycle — 对标 Athena `ActivityInstance` & MCP 2025-06-18）
+
+> `agentd` 的 `TaskCall` 已对齐 **MCP 2025-06-18 官方规范**（支持 `ToolAnnotations`、`OutputSchema` + `StructuredContent`、`idempotency_key → call_id` 幂等去重、`list_sessions` 与 `cancel_session` 会话治理原语）：
+
+```mermaid
+stateDiagram-v2
+    [*] --> Submitted : submitter 签发 StreamOpen(KIND_TASK, call_id=idempotency_key)
     Submitted --> PreCheck : Relay 调 ControlService.Lookup 策略预检
     PreCheck --> Rejected : POLICY_DENIED / ROLE_NOT_ALLOWED / TARGET_OFFLINE
     PreCheck --> Dispatched : 通过预检, 本地或 1-hop 投递至 executor
     Dispatched --> Validating : executor 独立验签 + AST 解析 + 本地策略复核
     Validating --> Rejected : BAD_SIGNATURE / POLICY_DENIED (含本地 deny 刹车)
     Validating --> Running : 直接 exec (不经 shell) + Dedup(from, call_id)
-    Running --> Yielded : 超出 yield_ms, 返回 session_id 等待 write_stdin
+    Running --> Yielded : 超出 yield_ms, 返回 session_id 等待 write_stdin / list_sessions
     Yielded --> Running : 收到后续 write_stdin 继续产出
-    Running --> Succeeded : 进程退出码 = 0, 签发 TaskResult
-    Running --> Failed : 进程退出码 != 0 或超时
+    Yielded --> Cancelled : 收到 cancel_session (SIGTERM -> SIGKILL)
+    Running --> Cancelled : 收到 cancel_session 或超时
+    Running --> Succeeded : 进程退出码 = 0, 签发结构化 TaskResult
+    Running --> Failed : 进程退出码 != 0
     Succeeded --> [*]
     Failed --> [*]
+    Cancelled --> [*]
     Rejected --> [*]
 ```
 
@@ -168,31 +196,30 @@ stateDiagram-v2
 
 ### P0（高危可靠性与运维正确性缺口）
 
-#### 1. 缺「全封装写操作（PreCheck → Execute → PostCheck）」与操作幂等/原子性语义
+#### 1. 「全封装写操作（PreCheck → Execute → PostCheck）」与操作幂等/原子性语义 —— ✅ **核心已落地**
 - **Athena 的做法**（文档二）：把所有高风险变更抽象为三阶段 `EncapsulateTopology`（`PRE_CHECK` → 唯一 `EXECUTE` → `POST_CHECK`），硬性约束各阶段允许的动作类型，并在重试/恢复时明确规定：**只要进入写操作前失败或暂停恢复，必须重新跑 `PRE_CHECK` 以保证检查时效性**；写操作本身必须幂等或通过排他分支绕过，否则显式标记禁止重试。
-- **agentd 的现状与盲区**：
-  - 端侧 `executor` 目前把所有命令一视同仁为无类型 `argv`，没有区分 **只读（`READ`）**、**前置检查（`PRE_CHECK`）**、**含写操作（`WRITE`）** 与 **后置校验（`POST_CHECK`）**；
-  - 控制面高风险写操作（如 ACME DNS-01 签发、批量吊销、Relay 排空切换）缺乏显式的三阶段状态机，例如刚才我们在生产双副本启动时亲历的 **DNSPod `CreateRecord` 并发冲突**，以及 ACME 签发中断后没有结构化 PostCheck 验证证书是否已被所有 Edge 生效。
-- **改进建议**：
-  1. 在 `agentd` 策略与工具声明中为 `executor` 工具/规则引入 `ops_mode: read | pre_check | write | post_check` 元数据，并对 `write` 类任务默认要求调用方携带幂等键（`idempotency_key` / `call_id`）及可选的人工确认（HITL）或前置检查钩子；
-  2. 在控制面对 ACME 签发与证书分发引入 **PostgreSQL Advisory Lock + 三阶段状态机**（`PRE_CHECK` 检查 DNS 凭据与区授权 → `EXECUTE` 写 TXT 并完成签发 → `POST_CHECK` 确认所有在线 Edge 已加载新序列号）。
+- **agentd 已落地能力**：
+  1. **端侧 `executor` 对齐 MCP 2025-06-18 规范**：在 `ExecPolicy` / `ExecRule` / `ToolInfo` 全面引入标准 `ToolAnnotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）与 `OutputSchema` + `StructuredContent`，并为 `exec_command` 引入显式 `idempotency_key`（映射为协议 `call_id` 触发 `(from, call_id)` 去重）。
+  2. **控制面落地三阶段持久化异步任务引擎（`internal/jobs`）**：ACME 证书签发/续期与 DNS 记录增删改统一经 PostgreSQL `async_jobs` 队列表按 `PRE_CHECK → EXECUTE → POST_CHECK` 执行；外部 DNS TXT 记录 ID 实时写入 `checkpoint`，崩溃接管或重试强制回到 `PRE_CHECK` 重新校验并自动清理残留外部记录；`POST_CHECK` 校验落库证书链有效性；永久错误（如凭据缺失、域名不在 Zone）经 `jobs.Permanent` 直接进 `dead` 终态。
+- **剩余待补齐**：端侧可进一步引入高危写操作的人工确认（HITL）审批钩子与更细粒度的 `POST_CHECK` 声明式校验。
 
-#### 2. 缺显式的「容灾冻结态（`DISASTER` / Freeze）与跨机房/跨地域切换协议」
+#### 2. 缺显式的「容灾冻结态（`DISASTER` / Freeze）与跨机房/跨地域切换协议」 —— ⏳ **待落地**
 - **Athena 的做法**（文档一 §3.2.1 & §6.2）：设计了专门的 `DISASTER` 冻结态和三步 BFC 切流协议——故障时先禁用故障机房（停定时任务、新完成任务落入 `DISASTER` 不再触发下游），等写流量归零切主库，再在备机房恢复推进，杜绝双写脑裂。
 - **agentd 的现状与盲区**：
   - 目前多副本 `agentserver` 假设连接同一个单地域 PostgreSQL 主库；如果出现**跨机房主备切换**或**网络分区**，旧机房里的 `agentserver` 副本仍可能持续响应 `Lookup`、消费 `join_token`、触发 ACME 续期或续约旧租约，缺乏「机房级只读/冻结开关（Drain / Freeze Mode）」；
   - `agentrelay` 也缺少显式的 `draining` 状态推进流程（目前只是文档预留，尚未实现管理面一键排空并平滑迁移在线节点）。
 - **改进建议**：
-  - 为 `agentserver` 增加实例级 `operational_mode: active | draining | frozen`（写入 PG `instance_settings` 並实时广播）：进入 `frozen` 时停止 ACME 续期、停止签发新 token、拒绝写 API，但保持只读查询与现有数据面存活；
+  - 为 `agentserver` 增加实例级 `operational_mode: active | draining | frozen`（写入 PG `instance_settings` 并实时广播）：进入 `frozen` 时停止异步任务 Worker 领取新任务、停止签发新 token、拒绝写 API，但保持只读查询与现有数据面存活；
   - 落地 `agentrelay` 的 `draining` 状态机：置为 `draining` 后移出 `/api/v1/join/candidates` 与 `Welcome.relays` 推荐首项，并向连在该 Relay 上的节点下发平滑重连 `Notice`，待在线节点数归零后安全下线。
 
-#### 3. 缺独立/统一的「后台调度与生命周期清理机制（对标 Chronos）」
+#### 3. 独立/统一的「后台异步任务与生命周期清理机制（对标 Chronos）」 —— ✅ **核心已落地**
 - **Athena 的做法**（文档一 §2.4）：把延时、轮询与定时补偿抽成独立的 `Chronos` 服务（带分片），避免核心调度进程被大量后台定时器拖垮，也避免多副本重复触发。
-- **agentd 的现状与盲区**：
-  - 多副本 `agentserver` 各自在进程内存里跑 ACME 轮询循环、证书刷新、租约清理等任务——**没有分布式选主（Leader Election）或 PG Advisory Lock**，导致两个副本同时去调 DNSPod API 触发 `DomainRecordExist` 竞态；
-  - `control_events`、`audit_events`、`oidc_states`、`oidc_sessions`、`edges`（已销毁 Pod 的历史行，正如我们刚才在 `edges` 表里看到 2 条旧 Pod 残留）目前缺少系统化的 TTL GC 清理机制。
-- **改进建议**：
-  - 在不引入外部依赖的前提下，利用 PostgreSQL `pg_try_advisory_lock` 实现**单活后台任务调度器（Internal Cron / Sweeper）**：统一承载 ACME 签发/续期、成员证书续期、`edges` 过期 Pod 垃圾回收、`oidc_states`/`control_events` 裁剪，确保任意时刻集群内只有一个副本执行写型后台任务。
+- **agentd 已落地能力**：
+  - 彻底移除 `CertManager` 进程内 `inflight map` 与裸 `go func()`，在不引入 Redis/MQ/Temporal 的前提下落地基于 PostgreSQL 的持久化异步任务队列（`async_jobs` 表 + 部分唯一去重索引 + `FOR UPDATE SKIP LOCKED` + `pg_notify` + Lease 心跳接管）；
+  - ACME 账户首次注册通过 PG `WithAdvisoryLock` 跨副本串行化，彻底消除多副本抢注消耗一次性 EAB Key 或 DNSPod `DomainRecordExist` 竞态；
+  - 周期清理统一收口为去重任务 `maintenance.gc`（清理过期 `control_events`、`oidc_states`/`oidc_sessions` 与 7 天前终态 `async_jobs`）；
+  - 暴露 Admin API `/api/v1/admin/jobs`（列表、手动入队 DNS/证书/GC、详情、重试、取消）及 Web 控制台观测面板。
+- **剩余待补齐**：将过期 `edges` 僵尸 Pod 行清理与成员证书周期续期也统一纳入 `maintenance.gc` 调度。
 
 ---
 
@@ -223,11 +250,12 @@ stateDiagram-v2
 
 ### P2（可观测性、任务治理与人工干预缺口）
 
-#### 7. 缺「长时/复杂任务的人工干预原语与审计闭环」
+#### 7. 「长时/复杂任务的人工干预原语与审计闭环」 —— 🟡 **部分已落地**
 - **Athena 的做法**（文档一 §3.2）：为任务提供完整的干预矩阵（暂停、恢复、重试、重置、跳过、取消、强制取消），且每种干预严格绑定合法源状态与副作用语义。
-- **agentd 的现状与盲区**：
-  - `executor` 目前只有 `exec_command` 和 `write_stdin`，缺少**显式取消（Cancel / SIGTERM → SIGKILL）**、**超时策略分层**、**运行中任务列表查询与运维强杀**，以及把端侧 `audit.log` 汇总回控制面可检索审计的能力。
-- **改进建议**：为 `executor` 增补 `cancel_session` / `list_sessions` 工具，并在 `TaskResult` 中携带结构化退出原因（正常退出 / 策略拒绝 / 超时 / 人工取消）。
+- **agentd 已落地能力**：
+  - 端侧 `executor` 已新增 `list_sessions` 与 `cancel_session`（`SIGTERM → SIGKILL`）工具及 CLI 子命令（`agentd task sessions` / `agentd task cancel`）；
+  - 控制面异步任务已支持 `retryJob`（重试 `failed/dead/cancelled`）与 `cancelJob`（取消 `pending/running`）人工干预原语。
+- **剩余待补齐**：将端侧 `audit.log` 结构化汇总回控制面可检索审计表，以及支持分层超时策略配置。
 
 #### 8. 缺「多租户资源配额与背压（Quota & Rate Limiting）」
 - **Athena 的做法**（文档一 §1.2 & §4.1）：明确把多租户资源隔离作为一级设计目标，防止单一租户打满数据库或执行池。
@@ -288,19 +316,25 @@ stateDiagram-v2
   - 覆盖：多副本控制面 + 多副本边缘 + 多实例中继 + 真实 PostgreSQL + 全链路密码握手 + 越权负向测试 + 故障切换/重连测试；
   - 强制开启 `-race` 竞态检测并作为合并门禁。
 
-### 规范 8：架构决策记录（ADR）与 Brand-New 演进纪律
-- 每个重大架构取舍（如 Edge/Relay 拆分、全链路 PQC 替换 Ed25519、去除 `join_link` 改动态发现）必须沉淀为结构化取舍表（决策、备选方案、代价、回滚/演进条件）；
-- 在 1.0 成型期坚持 **Clean Design（零历史包袱）**，避免过早引入兼容层污染状态机；进入 GA 后则严格执行「协议字段只增不改 + 版本交集协商 + 先控制面后边缘/中继再客户端」的灰度升级协议。
+### 规范 8：架构决策记录（ADR）、前端组件标准化与 Brand-New 演进纪律
+- 每个重大架构取舍（如 Edge/Relay 拆分、全链路 PQC 替换 Ed25519、去除 `join_link` 改动态发现、基于 PG 落地异步任务队列、去除 SQL migrations 改单一幂等 `schema.sql`）必须沉淀为结构化取舍表（决策、备选方案、代价、回滚/演进条件）；
+- **前端工程纪律**：Web Console 严格采用 **OpenAPI 驱动元数据生成 + 官方 shadcn/ui 标准组件库**，严禁自造基础交互组件（如自定义 Modal/Dialog/Tabs）或偏离设计系统手写散装样式；
+- **Brand-New Clean Design 纪律**：在 1.0 成型期坚持 **零历史兼容包袱（无旧协议 shim、无增量 migration 历史表、单一幂等 `schema.sql`）**，防止过早引入兼容层污染状态机；进入 GA 后则严格执行「协议字段只增不改 + 版本交集协商 + 先控制面后边缘/中继再客户端」的灰度升级协议。
+
+### 规范 9：无外部中间件的持久化异步任务设计准则
+- 对于控制面低 QPS、高一致性、带外部副作用（DNS、ACME、第三方 Webhook）的长耗时操作，**严禁在多副本服务内使用内存 map 防重 + 裸 `go func()`**；
+- 在已有关系型数据库（如 PostgreSQL）的前提下，优先落地 **关系库持久化任务队列（`async_jobs` + 部分唯一去重索引 + `FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` + Lease 心跳接管 + 三阶段 `checkpoint`）**，而非盲目引入 Redis / RabbitMQ / Kafka / Temporal，从而在「零新增强依赖」与「业务写+任务入队同事务一致性（Transactional Outbox）」之间取得工程最优解。
 
 ---
 
-## 六、建议的 `agentd` 下一阶段落地路线图（基于本次对标）
+## 六、`agentd` 落地进度与下一阶段演进路线图
 
-| 优先级 | 演进项 | 借鉴自 Athena | 落地范围 |
-| --- | --- | --- | --- |
-| **P0-1** | **PG Advisory Lock 后台单活调度器**（ACME 签发互斥 + 过期 `edges` / `oidc_states` / `control_events` 自动 GC） | Chronos + 并发防重 | `internal/control/`, `internal/store/` |
-| **P0-2** | **Relay `draining` 排空与 `agentserver` `frozen` 容灾冻结态** | `DISASTER` 冻结态 + BFC 切换 | `internal/control/`, `docs/agentserver-openapi.yaml` |
-| **P0-3** | **`executor` 操作分类（`read / pre_check / write / post_check`）与任务取消原语** | 全封装三阶段流程 | `proto/agentd/v1/wire.proto`, `internal/task/`, `internal/policy/` |
-| **P1-1** | **`audit_events` 分区与归档策略 + 数据保留期配置** | RDS/Bytedoc/离线分级存储 | `internal/store/schema.sql`, `internal/control/config.go` |
-| **P1-2** | **多租户限流与配额（流数 / Lookup QPS / ACME 频次）** | 多租户资源隔离 | `internal/relay/`, `internal/control/` |
-| **P1-3** | **Prometheus 指标与 OpenTelemetry Trace 统一埋点** | 生产可观测性 | `cmd/agentserver`, `cmd/agentrelay`, `cmd/agentedge` |
+| 优先级 | 演进项 | 借鉴自 / 标准 | 当前状态 | 落地范围 |
+| --- | --- | --- | --- | --- |
+| **P0-1** | **PG 持久化异步任务队列 + 三阶段状态机**（ACME 签发互斥、一次性 EAB Advisory Lock、DNS 记录增删改、`maintenance.gc`、`/api/v1/admin/jobs`） | Athena `Chronos` + `EncapsulateTopology` | ✅ **已完成** | `internal/jobs/`, `internal/store/jobs.go`, `internal/store/schema.sql`, `internal/control/jobs.go`, `internal/control/admin_jobs.go` |
+| **P0-2** | **MCP 2025-06-18 协议对齐与会话治理**（`ToolAnnotations`、`OutputSchema` + `StructuredContent`、`idempotency_key → call_id`、`list_sessions` / `cancel_session`） | MCP 2025-06-18 + Athena 干预原语 | ✅ **已完成** | `proto/agentd/v1/wire.proto`, `internal/task/`, `internal/agent/mcp.go`, `cmd/agentd/` |
+| **P0-3** | **全链路后量子密码化 + 单一幂等 `schema.sql` + 官方 shadcn/ui 标准化** | 零信任 PQC + Brand-New 工程规范 | ✅ **已完成** | `internal/identity/`, `internal/session/`, `internal/pqc/`, `internal/store/schema.sql`, `web/` |
+| **P0-4** | **Relay `draining` 排空与 `agentserver` `frozen` 容灾冻结态** | Athena `DISASTER` 冻结态 + BFC 切换 | ⏳ **下一步** | `internal/control/`, `docs/agentserver-openapi.yaml` |
+| **P1-1** | **`audit_events` 分区与归档策略 + 过期 `edges` Pod 自动 GC** | RDS/Bytedoc/离线分级存储 | ⏳ **计划中** | `internal/store/schema.sql`, `internal/control/jobs.go` |
+| **P1-2** | **多租户限流与配额（流数 / Lookup QPS / ACME 频次）** | 多租户资源隔离 | ⏳ **计划中** | `internal/relay/`, `internal/control/` |
+| **P1-3** | **Prometheus 指标与 OpenTelemetry Trace 统一埋点** | 生产可观测性 | ⏳ **计划中** | `cmd/agentserver`, `cmd/agentrelay`, `cmd/agentedge` |
