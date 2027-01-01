@@ -27,8 +27,9 @@ import (
 const LetsEncrypt = "https://acme-v02.api.letsencrypt.org/directory"
 
 // GoogleTrustServices is the production ACME directory of Google Trust
-// Services. It requires an external account binding (EAB).
-const GoogleTrustServices = "https://dv.acme-v02.api.pki.goog/directory"
+// Services (ECC default chain per the Dec 2026 GTS chain update). It requires
+// an external account binding (EAB).
+const GoogleTrustServices = "https://dv.acme-v02.api.pki.goog/directory?chain_attributes=ecc"
 
 // DNSClient manages the records that answer ACME DNS-01 challenges.
 // CloudflareClient and DNSPodClient implement it.

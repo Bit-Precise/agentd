@@ -270,7 +270,7 @@ tls: {mode: selfsigned}
 default_dns_provider: dp
 dns_providers:
   dp: {provider: dnspod, secret_id_env: TEST_DP_ID, secret_key_env: TEST_DP_KEY, email: ops@a.test, propagation_wait: 5s, zones: [cs.ac.cn],
-       acme_directory: "https://dv.acme-v02.api.pki.goog/directory", eab_key_id_env: TEST_EAB_KID, eab_hmac_key_env: TEST_EAB_HMAC}
+       acme_directory: "https://dv.acme-v02.api.pki.goog/directory?chain_attributes=ecc", eab_key_id_env: TEST_EAB_KID, eab_hmac_key_env: TEST_EAB_HMAC}
   cf: {provider: cloudflare, token_env: TEST_CF_TOKEN, zones: [mryao.org], account_key_env: TEST_ACCOUNT_KEY}
   dev: {provider: selfsigned}
 `))
