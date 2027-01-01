@@ -194,15 +194,17 @@ export function App() {
       const items = list.map((w) => ({ id: w.id || w.name, name: w.name }));
       setWsList(items);
       setAuthError("");
-      if (adminMode && view === "overview" && ws) {
-        go("overview", "", true);
+      const activeMeta = adminMode ? meta : userMeta;
+      const isScopedView = activeMeta.resources.some((r) => r.key === view && r.scope === "workspace");
+      if (adminMode && !isScopedView && ws) {
+        go(view, "", true);
         return;
       }
       const current = items.find((item) => item.id === ws || item.name === ws);
       if (current && current.id !== ws) go(view, current.id);
       else if (!ws && !adminMode && view === "overview") go("workspaces", "", false);
-      else if (!ws && items.length && view !== "overview" && view !== "workspaces") go(view, items[0].id);
-      else if (ws && !current && view !== "overview") go("overview", "");
+      else if (!ws && items.length && isScopedView) go(view, items[0].id);
+      else if (ws && !current && isScopedView) go(adminMode ? "overview" : "workspaces", "");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setAuthError("Your session has expired.");
@@ -264,9 +266,7 @@ export function App() {
     }
     setAdminMode(nextAdmin);
     localStorage.setItem("agentd.adminMode", String(nextAdmin));
-    const nextView = view === "overview" ? (nextAdmin ? "overview" : "workspaces") : view;
-    const nextWs = nextView === "overview" || nextView === "workspaces" ? "" : ws;
-    go(nextView, nextWs, nextAdmin);
+    go(nextAdmin ? "overview" : "workspaces", "", nextAdmin);
   };
 
   const navItem = (key: string, label: string, workspace = "") => {
@@ -316,50 +316,52 @@ export function App() {
                   </a>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              <SidebarMenuItem>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <SidebarMenuButton
-                      size="lg"
-                      tooltip={workspaceLabel}
-                      className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+              {!adminMode && (
+                <SidebarMenuItem>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <SidebarMenuButton
+                        size="lg"
+                        tooltip={workspaceLabel}
+                        className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+                      >
+                        <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-accent text-sidebar-accent-foreground">
+                          <FolderKanban className="size-4" />
+                        </div>
+                        <div className="grid flex-1 text-left text-sm leading-tight">
+                          <span className="truncate font-semibold">{workspaceLabel}</span>
+                          <span className="truncate text-xs text-muted-foreground">
+                            {wsList.length ? "Workspace" : "No workspaces"}
+                          </span>
+                        </div>
+                        <ChevronsUpDown className="ml-auto size-4" />
+                      </SidebarMenuButton>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      side="bottom"
+                      align="start"
+                      className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
                     >
-                      <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-accent text-sidebar-accent-foreground">
-                        <FolderKanban className="size-4" />
-                      </div>
-                      <div className="grid flex-1 text-left text-sm leading-tight">
-                        <span className="truncate font-semibold">{workspaceLabel}</span>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {wsList.length ? "Workspace" : "No workspaces"}
-                        </span>
-                      </div>
-                      <ChevronsUpDown className="ml-auto size-4" />
-                    </SidebarMenuButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent
-                    side="bottom"
-                    align="start"
-                    className="w-(--radix-dropdown-menu-trigger-width) min-w-56 rounded-lg"
-                  >
-                    <DropdownMenuLabel className="text-xs text-muted-foreground">Workspaces</DropdownMenuLabel>
-                    {wsList.length ? (
-                      wsList.map((workspace) => (
-                        <DropdownMenuItem key={workspace.id} onSelect={() => selectWorkspace(workspace.id)}>
-                          <FolderKanban />
-                          <span className="truncate">{workspace.name}</span>
-                        </DropdownMenuItem>
-                      ))
-                    ) : (
-                      <DropdownMenuItem disabled>No workspaces</DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </SidebarMenuItem>
+                      <DropdownMenuLabel className="text-xs text-muted-foreground">Workspaces</DropdownMenuLabel>
+                      {wsList.length ? (
+                        wsList.map((workspace) => (
+                          <DropdownMenuItem key={workspace.id} onSelect={() => selectWorkspace(workspace.id)}>
+                            <FolderKanban />
+                            <span className="truncate">{workspace.name}</span>
+                          </DropdownMenuItem>
+                        ))
+                      ) : (
+                        <DropdownMenuItem disabled>No workspaces</DropdownMenuItem>
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
           </SidebarHeader>
 
           <SidebarContent>
-            {adminMode && (
+            {adminMode ? (
               <SidebarGroup>
                 <SidebarGroupLabel>Administration</SidebarGroupLabel>
                 <SidebarGroupContent>
@@ -369,18 +371,18 @@ export function App() {
                   </SidebarMenu>
                 </SidebarGroupContent>
               </SidebarGroup>
+            ) : (
+              <SidebarGroup>
+                <SidebarGroupLabel>Workspace</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {surfaceMeta.resources.some((resource) => resource.key === "workspaces") &&
+                      navItem("workspaces", "Workspaces")}
+                    {scoped.map((resource) => navItem(resource.key, resource.label, ws))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
             )}
-            <SidebarGroup>
-              <SidebarGroupLabel>{adminMode ? "Workspaces" : "Workspace"}</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  {!adminMode &&
-                    surfaceMeta.resources.some((resource) => resource.key === "workspaces") &&
-                    navItem("workspaces", "Workspaces")}
-                  {scoped.map((resource) => navItem(resource.key, resource.label, ws))}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
           </SidebarContent>
 
           <SidebarSeparator />

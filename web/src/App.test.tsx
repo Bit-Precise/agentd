@@ -68,11 +68,15 @@ describe("console", () => {
     expect(calls.every((c) => c.auth === "Bearer secret-token")).toBe(true);
   });
 
-  it("keeps /admin instance-scoped instead of selecting the first workspace", async () => {
+  it("keeps /admin instance-scoped without workspace switcher or workspace submenu", async () => {
     history.replaceState({}, "", "/admin");
     render(<App />);
     await screen.findByRole("heading", { name: "Overview" });
     expect(location.pathname).toBe("/admin");
+    expect(screen.queryByText("Select workspace")).toBeNull();
+    expect(screen.queryByRole("link", { name: "tokens" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "nodes" })).toBeNull();
+    expect(screen.getByRole("link", { name: "workspaces" })).toBeTruthy();
   });
 
   it("redirects a bootstrap admin away from the user API surface", async () => {
@@ -88,19 +92,19 @@ describe("console", () => {
     history.replaceState({}, "", "/workspaces");
     render(<App />);
     await screen.findByRole("heading", { name: "workspaces" });
-    expect(screen.getAllByText("home").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("home")).length).toBeGreaterThan(0);
     expect(location.pathname).toBe("/workspaces");
   });
 
   it("renders every generated resource", async () => {
     render(<App />);
-    await screen.findByText("Select workspace");
+    await screen.findByRole("heading", { name: "Overview" });
     const expectText: Record<string, string> = {
       domains: "agentsrv.test", "dns-providers": "nothing here yet", "certificate-issuers": "letsencrypt", "auth-providers": "corp", users: "corp|alice", certificates: "workspace:home", server: "test", workspaces: "home.agentsrv.test", tokens: "t1", members: "corp|alice", nodes: "laptop", groups: "pc", routes: "suffix:example.com", policies: "p1",
       services: "nas.home.agentsrv.test", certs: "selfsigned", relays: "relay-1", "relays-tokens": "rt1",
     };
     for (const r of meta.resources) {
-      history.pushState({}, "", `/admin/${r.key}/home`);
+      history.pushState({}, "", r.scope === "workspace" ? `/admin/${r.key}/home` : `/admin/${r.key}`);
       window.dispatchEvent(new PopStateEvent("popstate"));
       await screen.findByRole("heading", { name: r.label });
       await screen.findAllByText(expectText[r.key] ?? "nothing here yet", { exact: false });
