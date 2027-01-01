@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"agentd/internal/agent"
 	"agentd/internal/identity"
 	"agentd/internal/session"
 	"agentd/internal/transport"
@@ -12,36 +13,41 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-// TestRawJoinThroughRelay drives the node protocol by hand: verify the relay
-// with the workspace key, join with a token, open the control stream and
-// check the signed Welcome.
+// TestRawJoinThroughRelay drives the node protocol by hand: discover candidates
+// from agentserver (read-only, non-consuming), verify the relay with the
+// workspace key, join with the token, open the control stream and check Welcome.
 func TestRawJoinThroughRelay(t *testing.T) {
 	s := newStack(t)
 	ws := s.workspace("home")
-	link, err := identity.ParseJoinLink(s.token("home", "laptop"))
+	tok := s.token("home", "laptop")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	disc, err := agent.DiscoverJoinCandidates(ctx, s.adminURL(), tok, transport.Options{RootCAs: s.roots, NetDial: s.dial})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if link.RelayURL != "https://"+relayHost || link.Workspace != ws.BaseDomain {
-		t.Fatalf("join link: %+v", link)
+	if disc.WorkspaceDomain != ws.BaseDomain || len(disc.Candidates) != 1 || disc.Candidates[0].URL != "https://"+relayHost {
+		t.Fatalf("join discovery: %+v", disc)
 	}
-	rc, err := s.relayCert(link.Workspace)
+	wsKey, err := identity.DecodeKey(disc.WorkspacePublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := wire.VerifyRelayCert(link.Key, rc, link.Workspace, time.Now())
+	rc, err := s.relayCert(disc.WorkspaceDomain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := wire.VerifyRelayCert(wsKey, rc, disc.WorkspaceDomain, time.Now())
 	if err != nil {
 		t.Fatalf("relay cert does not verify with the workspace key: %v", err)
 	}
 	nodeKey, _ := identity.GenerateKey()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	raw, err := transport.Dial(ctx, transport.WebSocket, body.Urls["ws"], transport.Options{RootCAs: s.roots, NetDial: s.dial})
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn, sh, err := session.Client(raw, session.InitiatorConfig{Local: nodeKey, Remote: body.Identity, Hello: &pb.ClientHello{
-		JoinToken: link.Token, Workspace: link.Workspace}})
+		JoinToken: tok, Workspace: disc.WorkspaceDomain}})
 	if err != nil {
 		t.Fatalf("handshake: %v", err)
 	}
@@ -65,7 +71,7 @@ func TestRawJoinThroughRelay(t *testing.T) {
 	if err := wire.ReadMsg(st, &m, wire.ControlMsgMax); err != nil {
 		t.Fatal(err)
 	}
-	msg, err := wire.OpenSigned(link.Key, identity.Public(nodeKey), m.GetSigned(), time.Now())
+	msg, err := wire.OpenSigned(wsKey, identity.Public(nodeKey), m.GetSigned(), time.Now())
 	if err != nil {
 		t.Fatalf("welcome: %v", err)
 	}

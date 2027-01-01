@@ -245,7 +245,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.log.Info("agentd starting", "instance", cfg.Metadata.Name, "workspace", cfg.Workspace.Domain, "key", identity.EncodeKey(a.pub), "version", Version)
 	a.runSessions(ctx)
 	if a.stopped.Load() {
-		return errors.New("this node was removed from the workspace; run `agentd join` with a new link")
+		return errors.New("this node was removed from the workspace; run `agentd join --server <url> <token>` with a new join token")
 	}
 	return nil
 }

@@ -723,20 +723,19 @@ base64url     = ALPHA / DIGIT / "-" / "_"
 
 区分规则：authority 不含 `.` 且恰好 43 个 base64url 字符、无 path，是密钥形式；否则是名字形式。两种形式的等价关系与解析顺序见设计文档 3.1。
 
-### 8.2 加入链接
+### 8.2 加入发现与优选（Join Discovery）
 
-admin API `POST /workspaces/{ws}/tokens` 返回的加入链接（`join_link`）形如：
+admin API `POST /workspaces/{ws}/tokens` 只返回一次性的 `join_token`，不绑定也不返回任何特定 relay 地址。新设备执行：
 
 ```
-agentd://home.agentsrv.example.com/dorm?relay=https://relay-hk.agentsrv.example.com&key=Ws3kL…&token=Qm9…
+agentd join --server https://<agentserver> <join-token>
 ```
 
-- `relay`：被指派 relay 的 transport 端点 HTTPS URL（可带非默认端口和路径前缀）。
-- `key`：workspace 的 Ed25519 公钥，成员唯一的信任根；用它验证 relay 证书（取自 `<relay>/.well-known/agentd?workspace=<authority>`）、所有控制消息和 workspace 成员证书的签名。缺失时 `agentd join` 从同一端点取 relay 证书里的签发者公钥并打印指纹要求确认。
-- `token`：加入令牌。
-- path 为空表示名字由设备提出（`--name` 或清洗后的 hostname）。
+加入流程分三步：
 
-`agentd join` 把 `relay`、`key`、workspace（authority）、名字写入配置（`workspace.relay.url`、`workspace.public_key`、`workspace.domain`、`metadata.name`），然后按 3.2 与 relay 握手，`ClientHello` 带 `join_token`、`workspace` 与可选的 `proposed_name`；relay 把加入请求转给后端校验（5.8）。
+1. **只读候选发现**：`agentd` 以 `Authorization: Bearer <join-token>` 请求 `GET https://<agentserver>/api/v1/join/candidates`（详见 `docs/agentserver-join-openapi.yaml`）。此接口仅校验令牌并返回 `workspace_domain`、`workspace_public_key`、可选的预设 `name` / `roles` 以及当前全部候选 relay 列表（`candidates[]`），**不消费令牌**。
+2. **并发探测与优选**：`agentd` 对所有状态为 `active` 的候选 relay 并发请求 `<relay>/.well-known/agentd?workspace=<workspace_domain>`（**不携带令牌**），用 `workspace_public_key` 验签每张 `RelayCert` 并测量 RTT，按在线状态、最低延迟与服务端优先级选出最优 relay。
+3. **原子加入与持久化**：`agentd` 仅向选定的最优 relay 发起 3.2 的 `Noise_IK` 握手，`ClientHello` 带 `join_token`、`workspace` 与可选的 `proposed_name`；relay 将加入请求转交 `agentserver` 在事务内原子消费令牌。收到签名的 `Welcome` 后，`agentd` 把 `metadata.name`、`workspace.domain`、`workspace.public_key` 写入 `config.yaml`（不硬绑定单个 `relay.url`），并把全部已验签的 `RelayCert` 缓存至 `state/relays.json`。
 
 ### 8.3 令牌
 
@@ -744,7 +743,7 @@ agentd://home.agentsrv.example.com/dorm?relay=https://relay-hk.agentsrv.example.
 - 一次性：加入成功时原子地标记已用；并发的第二次使用得到 `TOKEN_USED`。
 - 默认 TTL 24 小时；admin API `DELETE /workspaces/{ws}/tokens/{id}` 可提前作废。
 - 服务端处理加入的顺序：令牌存在且 workspace 与 `ClientHello.workspace` 一致（`TOKEN_INVALID` / `WORKSPACE_MISMATCH`）→ 未用（`TOKEN_USED`）→ 未过期（`TOKEN_EXPIRED`）→ `identity` 不在任何目录（`IDENTITY_IN_USE`）→ 名字 = 令牌的名字或 `proposed_name`，合法（`BAD_NAME`）且未被节点或服务占用（`NAME_TAKEN`）→ 写入目录、标记令牌 → `ServerHello{OK}`。
-- 令牌只出现在加入链接、Noise 消息 1 的加密载荷和 relay 转给后端的加入请求里，CDN 读不到，relay 读得到；不进入任何日志。
+- 令牌只出现在 `GET /api/v1/join/candidates` 的 Bearer 头（只读）、Noise 消息 1 的加密载荷和 relay 转给后端的加入请求里，CDN 读不到，未选中的候选 relay 读不到；不进入任何日志。
 
 ### 8.4 名字规则
 
@@ -861,7 +860,7 @@ agentrelay（数据面与节点接入）：
 
 | 状态 | 事件 | 动作 | 下一状态 |
 | --- | --- | --- | --- |
-| `Unjoined`（有密钥，没有 workspace 配置） | `agentd join <链接>` | 解析链接，写入 `workspace.public_key`、`workspace.relay.url`、`workspace.domain`、`metadata.name`；按 workspace 取 relay 证书并验签；建会话，`ClientHello` 带令牌 | `Joining` |
+| `Unjoined`（有密钥，没有 workspace 配置） | `agentd join --server <url> <token>` | 调 `GET /api/v1/join/candidates`（不消费令牌），并发探测所有候选 relay 验签并测速，选最优 relay 发起带令牌的握手；收到签名 `Welcome` 后写入 `config.yaml` 与 `state/relays.json` | `Joining` |
 | `Joining` | `ServerHello{OK}` | 持久化目录里的名字与角色上限 | `Member` |
 | `Joining` | `ServerHello{TOKEN_*, NAME_TAKEN, BAD_NAME, IDENTITY_IN_USE, WORKSPACE_MISMATCH}` | 报错，删除刚写入的 workspace 配置 | `Unjoined` |
 | `Joining` | transport 失败、超时 | 退避重试，最多 5 次 | `Joining` / `Unjoined` |
@@ -870,7 +869,7 @@ agentrelay（数据面与节点接入）：
 | `Member` | `Notice{RENAMED}` / `Notice{ROLES_CHANGED}` | 更新名字、角色上限；超出上限的本地角色停用并告警 | `Member` |
 | `Member` | `Notice{REMOVED}` 或 `ServerHello{NOT_A_MEMBER}` | 停止重连，关闭会话与所有流，保留密钥 | `Removed` |
 | `Member` | `agentd leave` | 发送 `Notice{MESSAGE}` 不需要；关闭会话，删除 workspace 配置与 `state/`，保留密钥 | `Unjoined` |
-| `Removed` | `agentd join <新链接>` | 同 `Unjoined` 的 join | `Joining` |
+| `Removed` | `agentd join --server <url> <新 token>` | 同 `Unjoined` 的 join | `Joining` |
 
 agentserver 侧（目录里每个成员）：
 

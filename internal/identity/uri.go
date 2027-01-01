@@ -3,7 +3,6 @@ package identity
 import (
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 )
 
@@ -69,65 +68,6 @@ func ParseURI(s string) (URI, error) {
 		u.Name = path
 	}
 	return u, nil
-}
-
-// JoinLink is a parsed join link (protocol 8.2):
-// agentd://<workspace>/[name]?relay=<https url>&key=<workspace public key>&token=<token>
-type JoinLink struct {
-	Workspace string
-	Name      string // empty: the joining instance proposes one
-	RelayURL  string
-	Key       []byte // workspace public key; may be nil, then fetched and confirmed
-	Token     string
-}
-
-// ParseJoinLink parses a join link.
-func ParseJoinLink(s string) (JoinLink, error) {
-	s = strings.TrimSpace(s)
-	u, err := ParseURI(s)
-	if err != nil {
-		return JoinLink{}, err
-	}
-	if u.Key != nil || u.Group != "" {
-		return JoinLink{}, errors.New("join link must be agentd://<workspace domain>/[name]?…")
-	}
-	_, query, _ := strings.Cut(s, "?")
-	q, err := url.ParseQuery(query)
-	if err != nil {
-		return JoinLink{}, fmt.Errorf("join link query: %w", err)
-	}
-	j := JoinLink{Workspace: u.Workspace, Name: u.Name, RelayURL: q.Get("relay"), Token: q.Get("token")}
-	if j.Token == "" {
-		return JoinLink{}, errors.New("join link has no token")
-	}
-	ru, err := url.Parse(j.RelayURL)
-	if err != nil || ru.Scheme != "https" || ru.Host == "" {
-		return JoinLink{}, fmt.Errorf("join link relay must be an https URL, got %q", j.RelayURL)
-	}
-	if k := q.Get("key"); k != "" {
-		if j.Key, err = DecodeKey(k); err != nil {
-			return JoinLink{}, fmt.Errorf("join link key: %w", err)
-		}
-	}
-	return j, nil
-}
-
-// String renders the link with a stable parameter order.
-func (j JoinLink) String() string {
-	var b strings.Builder
-	b.WriteString("agentd://")
-	b.WriteString(j.Workspace)
-	b.WriteString("/")
-	b.WriteString(j.Name)
-	b.WriteString("?relay=")
-	b.WriteString(j.RelayURL)
-	if j.Key != nil {
-		b.WriteString("&key=")
-		b.WriteString(EncodeKey(j.Key))
-	}
-	b.WriteString("&token=")
-	b.WriteString(url.QueryEscape(j.Token))
-	return b.String()
 }
 
 func validDomain(s string) bool {

@@ -162,9 +162,10 @@ func (a *Agent) runSessions(ctx context.Context) {
 
 var errReassigned = errors.New("relay reassigned")
 
-// pickRelay chooses the assigned relay, moving to the next one after three
-// consecutive failures; without cached certificates it asks the configured
-// relay URL.
+// pickRelay chooses from cached verified relay certificates (preferring the
+// preferred/assigned relay and rotating away after three consecutive failures).
+// If no cached certificates remain (e.g., all expired), it refreshes from the
+// optional configured seed URL or previously known relay base URLs.
 func (a *Agent) pickRelay(ctx context.Context, cfg *Config, failures map[string]int) (*pb.RelayCert, *pb.RelayCertBody, error) {
 	for _, c := range a.state.relayChoice() {
 		b, err := wire.DecodeRelayCert(c)
@@ -179,15 +180,34 @@ func (a *Agent) pickRelay(ctx context.Context, cfg *Config, failures map[string]
 	for k := range failures {
 		delete(failures, k)
 	}
-	fctx, cancel := context.WithTimeout(ctx, transport.DialTimeout)
-	defer cancel()
-	c, b, err := FetchRelayCert(fctx, cfg.Workspace.Relay.URL, cfg.Workspace.Domain, a.wsKey, a.dialOpts())
-	if err != nil {
-		return nil, nil, err
+	// Try again with reset failure counters if valid cached certs exist.
+	for _, c := range a.state.relayChoice() {
+		if b, err := wire.DecodeRelayCert(c); err == nil {
+			return c, b, nil
+		}
 	}
-	a.state.setAssigned(c, a.wsKey, cfg.Workspace.Domain)
-	_ = a.state.save(StatePath(a.dir))
-	return c, b, nil
+	// Last resort: refresh certificate from optional seed URL or expired cached relay URLs.
+	var urls []string
+	if cfg.Workspace.Relay.URL != "" {
+		urls = append(urls, cfg.Workspace.Relay.URL)
+	}
+	urls = append(urls, a.state.knownRelayBaseURLs()...)
+	var lastErr error
+	for _, u := range urls {
+		fctx, cancel := context.WithTimeout(ctx, transport.DialTimeout)
+		c, b, err := FetchRelayCert(fctx, u, cfg.Workspace.Domain, a.wsKey, a.dialOpts())
+		cancel()
+		if err == nil {
+			a.state.setAssigned(c, a.wsKey, cfg.Workspace.Domain)
+			_ = a.state.save(StatePath(a.dir))
+			return c, b, nil
+		}
+		lastErr = err
+	}
+	if lastErr != nil {
+		return nil, nil, lastErr
+	}
+	return nil, nil, errors.New("no cached relay certificates available; re-join the workspace")
 }
 
 // dialSession dials a relay and runs the handshake.

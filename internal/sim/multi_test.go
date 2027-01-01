@@ -285,26 +285,57 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 		return resp.StatusCode == 200
 	})
 
-	// Helper to join a node pinned to a specific relay URL (relay-1 vs relay-2).
+	// Verify read-only join candidate discovery returns BOTH live relays
+	// without consuming the join token, and agentd join picks dynamically.
+	admin1URL := "http://" + srv1.AdminAddr().String()
+	t.Run("join_candidates_discovery_non_consuming", func(t *testing.T) {
+		name := "probe-auto"
+		tk, err := admin1.CreateTokenWithResponse(ctx, "home", adminapi.TokenCreate{Name: &name})
+		if err != nil || tk.JSON201 == nil || tk.JSON201.JoinToken == "" {
+			t.Fatalf("create token: %v %s", err, tk.Body)
+		}
+		// Calling /api/v1/join/candidates multiple times MUST NOT consume the token.
+		for i := 0; i < 2; i++ {
+			disc, err := agent.DiscoverJoinCandidates(ctx, admin1URL, tk.JSON201.JoinToken, transport.Options{RootCAs: roots, NetDial: dial})
+			if err != nil {
+				t.Fatalf("discover #%d: %v", i, err)
+			}
+			if len(disc.Candidates) != 2 {
+				t.Fatalf("expected 2 relay candidates, got %d: %+v", len(disc.Candidates), disc.Candidates)
+			}
+		}
+		// Auto-select from all candidates (no Relay override).
+		dir := filepath.Join(t.TempDir(), name)
+		jctx, jcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer jcancel()
+		res, err := agent.Join(jctx, dir, admin1URL, tk.JSON201.JoinToken, agent.JoinOptions{Dial: transport.Options{RootCAs: roots, NetDial: dial}})
+		if err != nil {
+			t.Fatalf("auto join failed: %v", err)
+		}
+		if res.Relay != "relay-1" && res.Relay != "relay-2" {
+			t.Fatalf("unexpected chosen relay %q", res.Relay)
+		}
+		// After successful join, re-probing MUST fail because the token was atomically consumed.
+		if _, err := agent.DiscoverJoinCandidates(ctx, admin1URL, tk.JSON201.JoinToken, transport.Options{RootCAs: roots, NetDial: dial}); err == nil {
+			t.Fatal("expected consumed join token to be rejected on subsequent discovery")
+		}
+	})
+
+	// Helper to join a node via a specific candidate relay URL (relay-1 vs relay-2)
+	// so the cross-relay forwarding tests deterministically exercise two relays.
 	joinOn := func(name, relayURL, roles string) *node {
 		t.Helper()
 		tk, err := admin1.CreateTokenWithResponse(ctx, "home", adminapi.TokenCreate{Name: &name})
 		if err != nil || tk.JSON201 == nil {
 			t.Fatalf("token %s: %v", name, err)
 		}
-		// Rewrite relay= query parameter so we deterministically pin laptop to relay-1
-		// and dorm/office/homepc to relay-2.
-		link := tk.JSON201.JoinLink
-		parsed, err := identity.ParseJoinLink(link)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed.RelayURL = relayURL
-		pinnedLink := parsed.String()
 		dir := filepath.Join(t.TempDir(), name)
 		jctx, jcancel := context.WithTimeout(ctx, 15*time.Second)
 		defer jcancel()
-		if _, err := agent.Join(jctx, dir, pinnedLink, agent.JoinOptions{Dial: transport.Options{RootCAs: roots, NetDial: dial}}); err != nil {
+		if _, err := agent.Join(jctx, dir, admin1URL, tk.JSON201.JoinToken, agent.JoinOptions{
+			Relay: relayURL,
+			Dial:  transport.Options{RootCAs: roots, NetDial: dial},
+		}); err != nil {
 			t.Fatalf("join %s on %s: %v", name, relayURL, err)
 		}
 		b, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))

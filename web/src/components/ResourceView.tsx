@@ -169,7 +169,16 @@ export function ResourceView({ r, ws, surface = "admin", readOnly = false, onCha
       </Sheet>}
 
       {dialog && <OpDialog d={dialog} setD={setDialog} onDone={(response) => void finish(dialog.op, response)} />}
-      {result && <Modal title={result.title} onClose={() => setResult(null)} wide><p className="text-sm text-muted-foreground">Shown once where it contains a secret. Copy it now.</p>{Array.isArray(result.value) ? <pre className="mt-4 max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(result.value, null, 2)}</pre> : <Detail value={result.value} />}</Modal>}
+      {result && <Modal title={result.title} onClose={() => setResult(null)} wide>
+        <p className="text-sm text-muted-foreground">Shown once where it contains a secret. Copy it now.</p>
+        {Boolean(result.value && typeof result.value === "object" && !Array.isArray(result.value) && typeof (result.value as Record<string, unknown>).join_token === "string") && (
+          <div className="mt-3 rounded-md bg-muted p-3">
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Join command (agentd discovers &amp; probes all relays automatically)</p>
+            <code className="block break-all text-xs">{`agentd join --server ${location.origin} ${String((result.value as Record<string, unknown>).join_token)}`}</code>
+          </div>
+        )}
+        {Array.isArray(result.value) ? <pre className="mt-4 max-h-96 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(result.value, null, 2)}</pre> : <Detail value={result.value} />}
+      </Modal>}
     </section>
   );
 }

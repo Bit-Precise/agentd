@@ -48,10 +48,9 @@ workspace:
                                    # 用它验 relay 证书、每条控制消息（Welcome / Update / PolicyUpdate / Notice）和 workspace 成员证书的签名；
                                    # 不用于握手。私钥由 agentserver 保管并代签。与加入链接里的 key 相同，不一致时 agentd join 拒绝写入。
                                    # 节点不需要知道 agentserver 自己的公钥
-  relay:                         # relay 归属 workspace：由 agentserver 为该 workspace 指派，加入链接里给出第一个
-    url: https://relay-hk.agentsrv.example.com   # [必填][join 写入] 当前 relay 的 HTTPS 基础 URL（加入链接的 relay 参数）。
-                                                 # 各 transport 的具体路径取自 relay 证书里的 urls；其他候选 relay 与证书来自
-                                                 # Welcome.relays，缓存在 state/relays.json，不写在这里
+  relay:                         # relay 连接参数；候选 relay 列表与证书由 agentd join 通过 /api/v1/join/candidates
+                                 # 与 Welcome.relays 动态发现并缓存在 state/relays.json，不再硬绑定单个 relay
+    # url: https://relay-hk.agentsrv.example.com   # [可选] 手动 seed relay URL（仅在本地缓存证书全部过期时兜底）
     transport:
       type: ws                       # [默认 ws][重启生效] ws | xhttp | httpupgrade | auto。
                                      # auto：按 ws、xhttp、httpupgrade 顺序，当前 transport 连续 3 次在握手完成前失败就换下一种

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"net/url"
 	"os"
 	"sort"
 	"sync"
@@ -313,6 +314,33 @@ func (s *State) relayChoice() []*pb.RelayCert {
 		}
 	}
 	return append(first, rest...)
+}
+
+// knownRelayBaseURLs returns unique https base URLs extracted from cached relay
+// certificates (even if expired) so pickRelay can re-fetch fresh certs.
+func (s *State) knownRelayBaseURLs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range s.relays {
+		b, err := wire.DecodeRelayCert(c)
+		if err != nil {
+			continue
+		}
+		for _, raw := range b.Urls {
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				continue
+			}
+			base := u.Scheme + "://" + u.Host
+			if !seen[base] {
+				seen[base] = true
+				out = append(out, base)
+			}
+		}
+	}
+	return out
 }
 
 func (s *State) setAssigned(c *pb.RelayCert, wsKey []byte, workspace string) bool {

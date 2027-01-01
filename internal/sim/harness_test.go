@@ -244,6 +244,10 @@ func (s *stack) relayCert(base string) (*pb.RelayCert, error) {
 	return &c, proto.Unmarshal(b, &c)
 }
 
+func (s *stack) adminURL() string {
+	return "http://" + s.srv.AdminAddr().String()
+}
+
 func (s *stack) token(ws, name string, roles ...adminapi.Role) string {
 	s.t.Helper()
 	tc := adminapi.TokenCreate{Name: &name}
@@ -254,7 +258,10 @@ func (s *stack) token(ws, name string, roles ...adminapi.Role) string {
 	if err != nil || r.JSON201 == nil {
 		s.t.Fatalf("create token: %v %s", err, r.Body)
 	}
-	return r.JSON201.JoinLink
+	if r.JSON201.JoinToken == "" {
+		s.t.Fatalf("create token returned empty join_token: %s", r.Body)
+	}
+	return r.JSON201.JoinToken
 }
 
 var _ = wire.MinorVersion

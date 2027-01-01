@@ -46,7 +46,7 @@ func (s *stack) join(ws, name, roles string) *node {
 	dir := filepath.Join(s.t.TempDir(), name)
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
-	res, err := agent.Join(ctx, dir, s.token(ws, name), agent.JoinOptions{Dial: transport.Options{RootCAs: s.roots, NetDial: s.dial}})
+	res, err := agent.Join(ctx, dir, s.adminURL(), s.token(ws, name), agent.JoinOptions{Dial: transport.Options{RootCAs: s.roots, NetDial: s.dial}})
 	if err != nil {
 		s.t.Fatalf("join %s: %v", name, err)
 	}

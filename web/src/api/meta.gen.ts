@@ -3249,8 +3249,8 @@ export const meta: Meta = {
       "method": "POST",
       "path": "/workspaces/{workspaceId}/tokens",
       "tag": "tokens",
-      "summary": "签发加入令牌并返回加入链接",
-      "description": "令牌 16 字节随机数、一次性、默认 24 小时；绑定 workspace、可选的实例名与角色上限。\nagentserver 只返回一次性的 `join_token`。agentd 拿到 token 后先向 machine join API 查询 relay candidates，\n再选择一个 relay 提交 token；创建 token 的响应不携带 candidates，也不绑定单个 relay。\n令牌明文只在这次响应里出现一次。\n",
+      "summary": "签发一次性加入令牌",
+      "description": "令牌 16 字节随机数、一次性、默认 24 小时；绑定 workspace、可选的实例名与角色上限。\nagentserver 只返回一次性的 `join_token`。agentd 拿到 token 后先向 `GET /api/v1/join/candidates` 查询 relay candidates，\n并发探测各候选 relay 后再选择最优 relay 提交 token；创建 token 的响应不携带 candidates，也不绑定单个 relay。\n令牌明文只在这次响应里出现一次。\n",
       "pathParams": [
         "workspaceId"
       ],
@@ -3339,13 +3339,7 @@ export const meta: Meta = {
           },
           "join_token": {
             "type": "string",
-            "description": "一次性 join token；只返回这一次，agentd 用它向 machine join API 查询 candidates 并完成加入。"
-          },
-          "join_link": {
-            "type": "string",
-            "deprecated": true,
-            "description": "完整的加入链接，带 bootstrap relay、key（workspace 公钥）、token；只返回这一次",
-            "example": "agentd://home.agentsrv.example.com/dorm?key=Rt7aB…&token=Qm9…"
+            "description": "一次性 join token；只返回这一次，agentd 用它向 GET /api/v1/join/candidates 查询 candidates 并现场选择最优 relay 完成加入。"
           }
         },
         "required": [

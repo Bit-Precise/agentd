@@ -130,21 +130,3 @@ func TestParseURI(t *testing.T) {
 		t.Fatal("expected error for non-agentd scheme")
 	}
 }
-
-func TestParseJoinLink(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
-	link := "agentd://home.agentsrv.example.com/dorm?relay=https://relay-hk.agentsrv.example.com&key=" + EncodeKey(pub) + "&token=Qm9vb29vb29vb29vb29vb28"
-	j, err := ParseJoinLink(link)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if j.Workspace != "home.agentsrv.example.com" || j.Name != "dorm" || j.RelayURL != "https://relay-hk.agentsrv.example.com" || !bytes.Equal(j.Key, pub) || j.Token != "Qm9vb29vb29vb29vb29vb28" {
-		t.Fatalf("unexpected %+v", j)
-	}
-	if got := j.String(); got != link {
-		t.Fatalf("String() = %q", got)
-	}
-	if _, err := ParseJoinLink("agentd://home.agentsrv.example.com/dorm?relay=http://insecure&key=" + EncodeKey(pub) + "&token=x"); err == nil {
-		t.Fatal("expected error for non-https relay")
-	}
-}

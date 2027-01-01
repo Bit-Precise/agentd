@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentd/internal/adminapi"
+	"agentd/internal/agent"
 	"agentd/internal/identity"
 	"agentd/internal/pki"
 	"agentd/internal/session"
@@ -85,17 +86,25 @@ func TestRemovedNodeStops(t *testing.T) {
 func TestRelayRejectsReplayedOpen(t *testing.T) {
 	s := newStack(t)
 	ws := s.workspace("home")
-	link, _ := identity.ParseJoinLink(s.token("home", "laptop", "ingress"))
-	rc, _ := s.relayCert(link.Workspace)
-	body, _ := wire.VerifyRelayCert(link.Key, rc, link.Workspace, time.Now())
-	key, _ := identity.GenerateKey()
+	tok := s.token("home", "laptop", "ingress")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	disc, err := agent.DiscoverJoinCandidates(ctx, s.adminURL(), tok, transport.Options{RootCAs: s.roots, NetDial: s.dial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsKey, err := identity.DecodeKey(disc.WorkspacePublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, _ := s.relayCert(disc.WorkspaceDomain)
+	body, _ := wire.VerifyRelayCert(wsKey, rc, disc.WorkspaceDomain, time.Now())
+	key, _ := identity.GenerateKey()
 	raw, err := transport.Dial(ctx, transport.WebSocket, body.Urls["ws"], transport.Options{RootCAs: s.roots, NetDial: s.dial})
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, _, err := session.Client(raw, session.InitiatorConfig{Local: key, Remote: body.Identity, Hello: &pb.ClientHello{JoinToken: link.Token, Workspace: link.Workspace}})
+	conn, _, err := session.Client(raw, session.InitiatorConfig{Local: key, Remote: body.Identity, Hello: &pb.ClientHello{JoinToken: tok, Workspace: disc.WorkspaceDomain}})
 	if err != nil {
 		t.Fatal(err)
 	}

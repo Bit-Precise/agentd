@@ -212,7 +212,7 @@ func LoadConfig(dir string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "config.yaml"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("no configuration in %s; run `agentd join <link>` first", dir)
+			return nil, fmt.Errorf("no configuration in %s; run `agentd join --server <url> <token>` first", dir)
 		}
 		return nil, err
 	}
@@ -324,8 +324,10 @@ func (c *Config) Validate() error {
 	if _, err := identity.DecodeKey(c.Workspace.PublicKey); err != nil {
 		return fmt.Errorf("workspace.public_key: %w", err)
 	}
-	if u, err := url.Parse(c.Workspace.Relay.URL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("workspace.relay.url must be an https URL, got %q", c.Workspace.Relay.URL)
+	if c.Workspace.Relay.URL != "" {
+		if u, err := url.Parse(c.Workspace.Relay.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("workspace.relay.url must be an https URL, got %q", c.Workspace.Relay.URL)
+		}
 	}
 	switch c.Workspace.Relay.Transport.Type {
 	case "ws", "xhttp", "httpupgrade", "auto":

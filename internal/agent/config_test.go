@@ -43,12 +43,16 @@ func TestReferenceConfigParses(t *testing.T) {
 }
 
 func TestConfigRejects(t *testing.T) {
-	base := "apiVersion: agentd/v1\nkind: AgentdConfiguration\nmetadata: {name: laptop}\nworkspace: {domain: home.example.com, public_key: \"" + testKey(t) + "\", relay: {url: \"https://relay.example.com\"}}\n"
+	base := "apiVersion: agentd/v1\nkind: AgentdConfiguration\nmetadata: {name: laptop}\nworkspace: {domain: home.example.com, public_key: \"" + testKey(t) + "\"}\n"
 	if _, err := ParseConfig([]byte(base), t.TempDir()); err != nil {
-		t.Fatalf("minimal config: %v", err)
+		t.Fatalf("minimal config without relay url: %v", err)
+	}
+	baseWithRelay := "apiVersion: agentd/v1\nkind: AgentdConfiguration\nmetadata: {name: laptop}\nworkspace: {domain: home.example.com, public_key: \"" + testKey(t) + "\", relay: {url: \"https://relay.example.com\"}}\n"
+	if _, err := ParseConfig([]byte(baseWithRelay), t.TempDir()); err != nil {
+		t.Fatalf("minimal config with optional relay url: %v", err)
 	}
 	bad := map[string]string{
-		"plain http relay":   strings.Replace(base, "https://relay", "http://relay", 1),
+		"plain http relay":   strings.Replace(baseWithRelay, "https://relay", "http://relay", 1),
 		"unknown field":      base + "peers: []\n",
 		"socks no port":      base + "roles: {ingress: {enabled: true, socks5: {enabled: true}}}\n",
 		"bad key":            base + "roles: {egress: {enabled: true, policies: [{public_key: nope, action: allow, domains: [{kind: suffix, value: a.com}]}]}}\n",
@@ -67,7 +71,7 @@ func TestConfigRejects(t *testing.T) {
 func TestRewriteNameKeepsOtherFields(t *testing.T) {
 	dir := t.TempDir()
 	key := testKey(t)
-	if err := writeJoinedConfig(dir, "laptop", "home.example.com", key, "https://relay.example.com"); err != nil {
+	if err := writeJoinedConfig(dir, "laptop", "home.example.com", key); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadConfig(dir); err != nil {

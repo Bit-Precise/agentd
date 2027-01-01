@@ -94,8 +94,11 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 	if err != nil || tk.JSON201 == nil {
 		t.Fatalf("create token: %v %s", err, tk.Body)
 	}
-	if tk.JSON201.JoinLink == "" {
-		t.Fatalf("join token response has no token/link: %s", tk.Body)
+	if tk.JSON201.JoinToken == "" {
+		t.Fatalf("join token response has no join_token: %s", tk.Body)
+	}
+	if strings.Contains(string(tk.Body), "join_link") {
+		t.Fatalf("join token response must not contain deprecated join_link: %s", tk.Body)
 	}
 	if bad, _ := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "Bad_Name"}); bad.StatusCode() != http.StatusBadRequest {
 		t.Fatalf("bad workspace name: %d %s", bad.StatusCode(), bad.Body)

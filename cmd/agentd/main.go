@@ -31,7 +31,8 @@ const usage = `agentd — node daemon of the agentd workspace network
 Usage: agentd [-i instance] [--home dir] <command> [args]
 
   run                                   run the daemon in the foreground
-  join <link|-> [--name n] [--replace]  join a workspace with a join link (- reads stdin)
+  join --server <url> <token|-> [--name n] [--replace]
+                                        discover relays and join a workspace (- reads token from stdin)
   leave                                 leave the workspace (keeps node.key)
   key show                              print this node's names: agentd://<key> and agentd://<ws>/<name>
   status                                session, relay, versions
@@ -144,29 +145,35 @@ func run(g *globals) error {
 
 func join(g *globals, args []string) error {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
+	server := fs.String("server", os.Getenv("AGENTD_SERVER"), "agentserver base URL (e.g. https://agent.example.com; or env AGENTD_SERVER)")
 	name := fs.String("name", "", "instance name to propose (default: hostname)")
+	relayURL := fs.String("relay", "", "optional candidate relay URL override (default: probe all and pick fastest)")
 	replace := fs.Bool("replace", false, "replace an existing membership of this instance")
 	pos, err := cliutil.ParseInterleaved(fs, args)
 	if err != nil {
 		return err
 	}
-	link := ""
+	token := ""
 	if len(pos) > 0 && pos[0] != "-" {
-		link = pos[0]
+		token = strings.TrimSpace(pos[0])
 	} else {
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		link = strings.TrimSpace(line)
+		token = strings.TrimSpace(line)
 	}
-	if link == "" {
-		return errors.New("usage: agentd join <link>")
+	if strings.TrimSpace(*server) == "" || token == "" {
+		return errors.New("usage: agentd join --server <https://agentserver> <join-token|-> [--name n] [--replace]")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := agent.Join(ctx, g.dir, link, agent.JoinOptions{Name: *name, Replace: *replace})
+	res, err := agent.Join(ctx, g.dir, *server, token, agent.JoinOptions{
+		Name:    *name,
+		Replace: *replace,
+		Relay:   *relayURL,
+	})
 	if err != nil {
 		return err
 	}
-	fmt.Printf("joined %s as %s via relay %s\n", res.Workspace, res.Name, res.Relay)
+	fmt.Printf("joined %s as %s via relay %s (%s)\n", res.Workspace, res.Name, res.Relay, res.RelayURL)
 	fmt.Printf("node key: agentd://%s\n", identity.EncodeKey(res.Key))
 	fmt.Printf("config:   %s\n", g.dir+string(os.PathSeparator)+"config.yaml")
 	fmt.Println("enable roles in the config, then start the daemon: agentd run (or agentd service install)")

@@ -27,7 +27,7 @@ const fixtures: Record<string, unknown> = {
   "GET /api/v1/admin/workspaces/home/certs": [{ workspace: "home", domain: "*.home.agentsrv.test", state: "ready", issuer: "selfsigned" }],
   "GET /api/v1/admin/relays": [{ name: "relay-1", url: "https://relay-1.agentsrv.test", public_key: key, connected: true }],
   "GET /api/v1/admin/relays/tokens": [{ id: "rt1", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
-  "POST /api/v1/admin/workspaces/home/tokens": { id: "t2", name: "dorm", roles: [], created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z", join_link: "agentd://home.agentsrv.test/dorm?relay=https://relay-1.agentsrv.test&key=" + key + "&token=abc" },
+  "POST /api/v1/admin/workspaces/home/tokens": { id: "t2", name: "dorm", roles: [], status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z", join_token: "abc123secretToken" },
   "GET /api/v1/workspaces": [{ id: "11111111-1111-4111-8111-111111111111", name: "home", domain_id: "22222222-2222-4222-8222-222222222222", base_domain: "home.agentsrv.test", public_key: key, status: "active", created_at: "2026-11-09T10:00:00Z" }],
 };
 
@@ -107,7 +107,7 @@ describe("console", () => {
     }
   });
 
-  it("creates a join token from the generated form and shows the link once", async () => {
+  it("creates a join token from the generated form and shows the join command once", async () => {
     history.pushState({}, "", "/admin/tokens/home");
     render(<App />);
     await screen.findByText("t1");
@@ -115,7 +115,7 @@ describe("console", () => {
     const name = await screen.findByLabelText("name");
     fireEvent.change(name, { target: { value: "dorm" } });
     fireEvent.click(screen.getByText("Submit"));
-    await screen.findByText(/agentd:\/\/home\.agentsrv\.test\/dorm/);
+    await screen.findByText(/agentd join --server .* abc123secretToken/);
     const post = calls.find((c) => c.method === "POST");
     expect(JSON.parse(post!.body)).toEqual({ name: "dorm" });
   });
