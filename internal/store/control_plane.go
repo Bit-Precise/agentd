@@ -369,3 +369,46 @@ func (s *Store) ListenControlEvents(ctx context.Context, onNotify func()) error 
 		onNotify()
 	}
 }
+
+// ---------------------------------------------------------------- OIDC state & browser sessions (stateless multi-replica)
+
+// PutOIDCState records a short-lived OIDC CSRF state hash in PostgreSQL.
+func (s *Store) PutOIDCState(ctx context.Context, state string, expiresAt time.Time) error {
+	_, _ = s.pool.Exec(ctx, `DELETE FROM oidc_states WHERE expires_at <= now()`)
+	_, err := s.pool.Exec(ctx, `INSERT INTO oidc_states(state_hash, expires_at) VALUES ($1, $2) ON CONFLICT (state_hash) DO UPDATE SET expires_at=EXCLUDED.expires_at`, HashToken(state), expiresAt)
+	return err
+}
+
+// ConsumeOIDCState atomically deletes and validates an unexpired OIDC state.
+func (s *Store) ConsumeOIDCState(ctx context.Context, state string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM oidc_states WHERE state_hash=$1 AND expires_at > now()`, HashToken(state))
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// PutOIDCSession persists a sealed browser OIDC session payload in PostgreSQL.
+func (s *Store) PutOIDCSession(ctx context.Context, token string, payload []byte, expiresAt time.Time) error {
+	_, _ = s.pool.Exec(ctx, `DELETE FROM oidc_sessions WHERE expires_at <= now()`)
+	_, err := s.pool.Exec(ctx, `INSERT INTO oidc_sessions(token_hash, payload, expires_at) VALUES ($1, $2, $3)
+		ON CONFLICT (token_hash) DO UPDATE SET payload=EXCLUDED.payload, expires_at=EXCLUDED.expires_at`,
+		HashToken(token), s.box.seal(payload), expiresAt)
+	return err
+}
+
+// GetOIDCSession loads and decrypts an unexpired browser OIDC session.
+func (s *Store) GetOIDCSession(ctx context.Context, token string) ([]byte, error) {
+	var sealed []byte
+	err := s.pool.QueryRow(ctx, `SELECT payload FROM oidc_sessions WHERE token_hash=$1 AND expires_at > now()`, HashToken(token)).Scan(&sealed)
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return s.box.open(sealed)
+}
+
+// DeleteOIDCSession removes a browser OIDC session.
+func (s *Store) DeleteOIDCSession(ctx context.Context, token string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM oidc_sessions WHERE token_hash=$1`, HashToken(token))
+	return err
+}

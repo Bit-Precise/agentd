@@ -99,6 +99,17 @@ CREATE TABLE revocations (
 );
 CREATE TABLE acme_accounts (id text PRIMARY KEY, key_pem bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE autocert_cache (key text PRIMARY KEY, data bytea NOT NULL, updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE oidc_states (
+    state_hash bytea PRIMARY KEY,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE oidc_sessions (
+    token_hash bytea PRIMARY KEY,
+    payload bytea NOT NULL,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE instance_settings (
     id int PRIMARY KEY CHECK (id = 1), domain text NOT NULL, domains jsonb NOT NULL DEFAULT '[]',

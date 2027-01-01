@@ -267,6 +267,7 @@ func (s *Server) Run(ctx context.Context) error {
 	oidc := NewOIDCAuth(s.Config.OIDC)
 	admin := &Admin{C: s.Coordinator, Config: s.Config, Domain: s.Config.Domain, OIDC: oidc, ControlCAPEM: s.ControlCA.CertPEM}
 	if oidc != nil {
+		oidc.SetStore(s.Store)
 		oidc.SetIdentityHook(admin.oidcIdentityHook)
 	}
 	adminSrv := &http.Server{Handler: admin.Handler(s.token, s.ui), ReadHeaderTimeout: 10 * time.Second, ErrorLog: errLog}
