@@ -186,6 +186,8 @@ tags:
     description: instance 级全部证书及其签发、续期、吊销生命周期（仅 instance admin）
   - name: audit
     description: 不可变写入审计记录（instance admin 全局可见）
+  - name: jobs
+    description: 基于 PostgreSQL 的持久化异步任务队列（证书签发、DNS 记录管理、周期清理）
   - name: relays
     description: relay 注册、候选池、证书与状态
 
@@ -736,6 +738,114 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AuditEvent" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /jobs:
+    get:
+      tags: [jobs]
+      operationId: listJobs
+      x-audience: [web_user]
+      x-authorization: { scope: instance, roles: [instance_admin] }
+      summary: 查询异步任务列表
+      description: 列出 agentserver 多副本共享的 PostgreSQL 异步任务（证书签发/续期、DNS 记录变更、周期清理等），按创建时间倒序返回。
+      parameters:
+        - name: kind
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/AsyncJobStatus" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AsyncJob" }
+    post:
+      tags: [jobs]
+      operationId: createJob
+      x-audience: [web_user]
+      x-authorization: { scope: instance, roles: [instance_admin] }
+      summary: 创建异步任务（DNS 变更 / 证书操作 / 清理）
+      description: 将异步任务持久化写入 PostgreSQL 队列，并按 (kind, dedupe_key) 进行全局幂等去重。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AsyncJobCreate" }
+      responses:
+        "202":
+          description: 已入队或复用在途任务
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncJob" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /jobs/{jobId}:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Uuid" }
+    get:
+      tags: [jobs]
+      operationId: getJob
+      x-audience: [web_user]
+      x-authorization: { scope: instance, roles: [instance_admin] }
+      summary: 查看异步任务详情
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncJob" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /jobs/{jobId}/retry:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Uuid" }
+    post:
+      tags: [jobs]
+      operationId: retryJob
+      x-audience: [web_user]
+      x-authorization: { scope: instance, roles: [instance_admin] }
+      summary: 重试失败/终态/已取消的异步任务
+      responses:
+        "200":
+          description: 已重新入队（阶段重置为 pre_check）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncJob" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /jobs/{jobId}/cancel:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Uuid" }
+    post:
+      tags: [jobs]
+      operationId: cancelJob
+      x-audience: [web_user]
+      x-authorization: { scope: instance, roles: [instance_admin] }
+      summary: 取消等待中或执行中的异步任务
+      responses:
+        "200":
+          description: 已取消
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AsyncJob" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /server:
     get:
@@ -2571,3 +2681,61 @@ components:
         cert:
           type: string
           description: base64url 编码的 RelayCert protobuf，与 relay 的 well-known 端点返回的相同
+
+    AsyncJobKind:
+      type: string
+      enum:
+        - cert.issue.workspace
+        - cert.issue.relay
+        - dns.upsert
+        - dns.delete
+        - maintenance.gc
+    AsyncJobStatus:
+      type: string
+      enum: [pending, running, succeeded, failed, dead, cancelled]
+    AsyncJobPhase:
+      type: string
+      enum: [pre_check, execute, post_check, done]
+    AsyncJob:
+      type: object
+      required: [id, kind, dedupe_key, status, phase, attempt, max_attempts, run_at, created_at, updated_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        kind: { $ref: "#/components/schemas/AsyncJobKind" }
+        dedupe_key: { type: string }
+        status: { $ref: "#/components/schemas/AsyncJobStatus" }
+        phase: { $ref: "#/components/schemas/AsyncJobPhase" }
+        attempt: { type: integer }
+        max_attempts: { type: integer }
+        locked_by: { type: string }
+        lease_expires_at: { type: string, format: date-time }
+        run_at: { type: string, format: date-time }
+        last_error: { type: string }
+        payload:
+          type: object
+          additionalProperties: true
+        checkpoint:
+          type: object
+          additionalProperties: true
+        result:
+          type: object
+          additionalProperties: true
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+    AsyncJobCreate:
+      type: object
+      required: [kind]
+      properties:
+        kind: { $ref: "#/components/schemas/AsyncJobKind" }
+        workspace: { type: string, description: cert.issue.workspace 目标 workspace 名称 }
+        relay_name: { type: string, description: cert.issue.relay 目标 relay 名称 }
+        force: { type: boolean, description: 证书任务是否强制重签 }
+        record_type:
+          type: string
+          enum: [A, AAAA, CNAME, TXT]
+          description: dns.upsert / dns.delete 记录类型
+        name: { type: string, description: dns.upsert / dns.delete 完整域名 }
+        content: { type: string, description: dns.upsert 记录值 }
+        ttl: { type: integer, description: dns.upsert TTL 秒数 }
+        proxied: { type: boolean, description: Cloudflare 是否开启代理 }

@@ -43,6 +43,35 @@ type DNSClient interface {
 	DeleteRecord(ctx context.Context, zone, id string) error
 }
 
+// DNSMutator is an optional extension of DNSClient for providers that support
+// idempotent upsert/delete of general DNS records (A/AAAA/CNAME/TXT) via the
+// async job queue. CloudflareClient and DNSPodClient both implement it.
+type DNSMutator interface {
+	DNSClient
+	UpsertRecord(ctx context.Context, zone string, r DNSRecord) (string, error)
+	DeleteRecordsByName(ctx context.Context, zone, recordType, name string) (int, error)
+}
+
+// DNSRecordHook is called by ACMEIssuer during DNS-01 challenges so an async
+// job runner can durably persist created TXT record IDs in its checkpoint
+// before waiting for propagation, and clear them once deleted.
+type DNSRecordHook struct {
+	OnCreated func(ctx context.Context, zone, recordID, name string) error
+	OnDeleted func(ctx context.Context, zone, recordID string) error
+}
+
+type dnsRecordHookKey struct{}
+
+// WithDNSRecordHook attaches a DNSRecordHook to ctx for ACMEIssuer.Issue.
+func WithDNSRecordHook(ctx context.Context, hook DNSRecordHook) context.Context {
+	return context.WithValue(ctx, dnsRecordHookKey{}, hook)
+}
+
+func dnsRecordHookFrom(ctx context.Context) (DNSRecordHook, bool) {
+	h, ok := ctx.Value(dnsRecordHookKey{}).(DNSRecordHook)
+	return h, ok
+}
+
 // ACMEIssuer obtains certificates with ACME DNS-01 challenges answered
 // through a DNS provider (design 6.2).
 type ACMEIssuer struct {
@@ -106,33 +135,50 @@ func (a *ACMEIssuer) accountKey(ctx context.Context) (crypto.Signer, error) {
 }
 
 // client returns an ACME client whose account exists at the CA, registering
-// the account on first use.
+// the account on first use. When Store is present, registration is serialized
+// across all agentserver replicas via a PostgreSQL advisory lock so a
+// single-use EAB key (e.g. Google Trust Services) is never presented twice.
 func (a *ACMEIssuer) client(ctx context.Context) (*acme.Client, error) {
-	acmeAccounts.Lock()
-	defer acmeAccounts.Unlock()
-	key, err := a.accountKey(ctx)
-	if err != nil {
-		return nil, err
+	var cl *acme.Client
+	run := func(lockCtx context.Context) error {
+		acmeAccounts.Lock()
+		defer acmeAccounts.Unlock()
+		key, err := a.accountKey(lockCtx)
+		if err != nil {
+			return err
+		}
+		c := &acme.Client{Key: key, DirectoryURL: a.directory(), UserAgent: "agentserver/" + Version, HTTPClient: a.http}
+		tp, err := acme.JWKThumbprint(key.Public())
+		if err != nil {
+			return fmt.Errorf("ACME account key: %w", err)
+		}
+		id := a.directory() + "|" + tp
+		if acmeAccounts.ready[id] {
+			cl = c
+			return nil
+		}
+		// Look the key up before registering: a CA may refuse a spent EAB key
+		// even when the account key itself is already registered.
+		if _, err := c.GetReg(lockCtx, ""); errors.Is(err, acme.ErrNoAccount) {
+			if err := a.register(lockCtx, c); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return fmt.Errorf("acme account lookup: %w", err)
+		}
+		acmeAccounts.ready[id] = true
+		cl = c
+		return nil
 	}
-	cl := &acme.Client{Key: key, DirectoryURL: a.directory(), UserAgent: "agentserver/" + Version, HTTPClient: a.http}
-	tp, err := acme.JWKThumbprint(key.Public())
-	if err != nil {
-		return nil, fmt.Errorf("ACME account key: %w", err)
-	}
-	id := a.directory() + "|" + tp
-	if acmeAccounts.ready[id] {
-		return cl, nil
-	}
-	// Look the key up before registering: a CA may refuse a spent EAB key
-	// even when the account key itself is already registered.
-	if _, err := cl.GetReg(ctx, ""); errors.Is(err, acme.ErrNoAccount) {
-		if err := a.register(ctx, cl); err != nil {
+	if a.Store != nil {
+		if err := a.Store.WithAdvisoryLock(ctx, "acme-account:"+a.directory()+"|"+a.Email, run); err != nil {
 			return nil, err
 		}
-	} else if err != nil {
-		return nil, fmt.Errorf("acme account lookup: %w", err)
+		return cl, nil
 	}
-	acmeAccounts.ready[id] = true
+	if err := run(ctx); err != nil {
+		return nil, err
+	}
 	return cl, nil
 }
 
@@ -213,11 +259,16 @@ func (a *ACMEIssuer) Issue(ctx context.Context, names []string) ([]byte, []byte,
 		chal         *acme.Challenge
 		authz        string
 	}
+	hook, hasHook := dnsRecordHookFrom(ctx)
 	var todo []pending
 	defer func() {
 		for _, p := range todo {
 			if p.record != "" {
-				_ = a.DNS.DeleteRecord(context.Background(), p.zone, p.record)
+				if derr := a.DNS.DeleteRecord(context.Background(), p.zone, p.record); derr == nil {
+					if hasHook && hook.OnDeleted != nil {
+						_ = hook.OnDeleted(context.Background(), p.zone, p.record)
+					}
+				}
 			}
 		}
 	}()
@@ -250,6 +301,9 @@ func (a *ACMEIssuer) Issue(ctx context.Context, names []string) ([]byte, []byte,
 		id, err := a.DNS.CreateRecord(ctx, zone, DNSRecord{Type: "TXT", Name: name, Content: val, TTL: 60})
 		if err != nil {
 			return nil, nil, zero, zero, err
+		}
+		if hasHook && hook.OnCreated != nil {
+			_ = hook.OnCreated(ctx, zone, id, name)
 		}
 		todo = append(todo, pending{zone: zone, record: id, chal: chal, authz: z.URI})
 	}

@@ -111,16 +111,40 @@ func (c *CloudflareClient) DeleteRecord(ctx context.Context, zone, id string) er
 	return c.do(ctx, http.MethodDelete, "/zones/"+zone+"/dns_records/"+id, nil, nil)
 }
 
-// UpsertRecord creates or updates the record with the same type and name.
-func (c *CloudflareClient) UpsertRecord(ctx context.Context, zone string, r DNSRecord) error {
+// UpsertRecord creates or updates the record with the same type and name,
+// returning the resulting Cloudflare record ID.
+func (c *CloudflareClient) UpsertRecord(ctx context.Context, zone string, r DNSRecord) (string, error) {
 	var existing []DNSRecord
 	q := "/zones/" + zone + "/dns_records?type=" + url.QueryEscape(r.Type) + "&name=" + url.QueryEscape(r.Name)
 	if err := c.do(ctx, http.MethodGet, q, nil, &existing); err != nil {
-		return err
+		return "", err
 	}
 	if len(existing) > 0 {
-		return c.do(ctx, http.MethodPut, "/zones/"+zone+"/dns_records/"+existing[0].ID, r, nil)
+		var out DNSRecord
+		if err := c.do(ctx, http.MethodPut, "/zones/"+zone+"/dns_records/"+existing[0].ID, r, &out); err != nil {
+			return "", err
+		}
+		if out.ID != "" {
+			return out.ID, nil
+		}
+		return existing[0].ID, nil
 	}
-	_, err := c.CreateRecord(ctx, zone, r)
-	return err
+	return c.CreateRecord(ctx, zone, r)
+}
+
+// DeleteRecordsByName deletes all records matching type and name in zone.
+func (c *CloudflareClient) DeleteRecordsByName(ctx context.Context, zone, recordType, name string) (int, error) {
+	var existing []DNSRecord
+	q := "/zones/" + zone + "/dns_records?type=" + url.QueryEscape(recordType) + "&name=" + url.QueryEscape(name)
+	if err := c.do(ctx, http.MethodGet, q, nil, &existing); err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, rec := range existing {
+		if err := c.DeleteRecord(ctx, zone, rec.ID); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
 }

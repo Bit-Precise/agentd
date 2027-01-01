@@ -16,6 +16,7 @@ import (
 
 	"agentd/internal/adminapi"
 	"agentd/internal/identity"
+	"agentd/internal/jobs"
 	"agentd/internal/store"
 	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
@@ -33,6 +34,7 @@ type Admin struct {
 	Domain       string
 	OIDC         *OIDCAuth
 	ControlCAPEM []byte
+	Jobs         *jobs.Runner
 }
 
 var _ adminapi.StrictServerInterface = (*Admin)(nil)
@@ -1070,7 +1072,7 @@ func (a *Admin) saveCollections(ctx context.Context, d []adminapi.InstanceDomain
 		return err
 	}
 	if a.C.certs != nil {
-		go a.C.certs.Reconcile(context.Background())
+		a.C.certs.Reconcile(ctx)
 	}
 	return nil
 }

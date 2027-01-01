@@ -154,6 +154,89 @@ func (c *DNSPodClient) DeleteRecord(ctx context.Context, zone, id string) error 
 	return nil
 }
 
+// UpsertRecord creates or modifies the record matching (type, name) on the
+// default line, returning the DNSPod numeric RecordId.
+func (c *DNSPodClient) UpsertRecord(ctx context.Context, zone string, r DNSRecord) (string, error) {
+	sub, err := relativeName(r.Name, zone)
+	if err != nil {
+		return "", err
+	}
+	cl, err := c.api()
+	if err != nil {
+		return "", err
+	}
+	ttl := uint64(dnspodMinTTL)
+	if r.TTL > dnspodMinTTL {
+		ttl = uint64(r.TTL)
+	}
+	listReq := dnspod.NewDescribeRecordListRequest()
+	listReq.Domain = common.StringPtr(zone)
+	listReq.Subdomain = common.StringPtr(sub)
+	listReq.RecordType = common.StringPtr(r.Type)
+	listResp, err := cl.DescribeRecordListWithContext(ctx, listReq)
+	if err != nil {
+		var se *sdkerrors.TencentCloudSDKError
+		if !errors.As(err, &se) || se.GetCode() != "ResourceNotFound.NoDataOfRecord" {
+			return "", dnspodError("DescribeRecordList", err)
+		}
+	}
+	if listResp != nil && listResp.Response != nil && len(listResp.Response.RecordList) > 0 {
+		rec := listResp.Response.RecordList[0]
+		if rec != nil && rec.RecordId != nil {
+			mod := dnspod.NewModifyRecordRequest()
+			mod.Domain = common.StringPtr(zone)
+			mod.RecordId = rec.RecordId
+			mod.SubDomain = common.StringPtr(sub)
+			mod.RecordType = common.StringPtr(r.Type)
+			mod.RecordLine = common.StringPtr("默认")
+			mod.Value = common.StringPtr(r.Content)
+			mod.TTL = common.Uint64Ptr(ttl)
+			if _, err := cl.ModifyRecordWithContext(ctx, mod); err != nil {
+				return "", dnspodError("ModifyRecord", err)
+			}
+			return strconv.FormatUint(*rec.RecordId, 10), nil
+		}
+	}
+	return c.CreateRecord(ctx, zone, r)
+}
+
+// DeleteRecordsByName deletes all records matching (recordType, name) in zone.
+func (c *DNSPodClient) DeleteRecordsByName(ctx context.Context, zone, recordType, name string) (int, error) {
+	sub, err := relativeName(name, zone)
+	if err != nil {
+		return 0, err
+	}
+	cl, err := c.api()
+	if err != nil {
+		return 0, err
+	}
+	listReq := dnspod.NewDescribeRecordListRequest()
+	listReq.Domain = common.StringPtr(zone)
+	listReq.Subdomain = common.StringPtr(sub)
+	listReq.RecordType = common.StringPtr(recordType)
+	listResp, err := cl.DescribeRecordListWithContext(ctx, listReq)
+	if err != nil {
+		var se *sdkerrors.TencentCloudSDKError
+		if errors.As(err, &se) && se.GetCode() == "ResourceNotFound.NoDataOfRecord" {
+			return 0, nil
+		}
+		return 0, dnspodError("DescribeRecordList", err)
+	}
+	deleted := 0
+	if listResp != nil && listResp.Response != nil {
+		for _, rec := range listResp.Response.RecordList {
+			if rec == nil || rec.RecordId == nil {
+				continue
+			}
+			if err := c.DeleteRecord(ctx, zone, strconv.FormatUint(*rec.RecordId, 10)); err != nil {
+				return deleted, err
+			}
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
 // inZone reports whether name is zone or below it, comparing whole labels.
 func inZone(name, zone string) bool {
 	return name == zone || strings.HasSuffix(name, "."+zone)

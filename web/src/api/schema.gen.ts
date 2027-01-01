@@ -309,6 +309,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查询异步任务列表
+         * @description 列出 agentserver 多副本共享的 PostgreSQL 异步任务（证书签发/续期、DNS 记录变更、周期清理等），按创建时间倒序返回。
+         */
+        get: operations["listJobs"];
+        put?: never;
+        /**
+         * 创建异步任务（DNS 变更 / 证书操作 / 清理）
+         * @description 将异步任务持久化写入 PostgreSQL 队列，并按 (kind, dedupe_key) 进行全局幂等去重。
+         */
+        post: operations["createJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        /** 查看异步任务详情 */
+        get: operations["getJob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{jobId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 重试失败/终态/已取消的异步任务 */
+        post: operations["retryJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 取消等待中或执行中的异步任务 */
+        post: operations["cancelJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/server": {
         parameters: {
             query?: never;
@@ -1641,6 +1722,64 @@ export interface components {
             /** @description base64url 编码的 RelayCert protobuf，与 relay 的 well-known 端点返回的相同 */
             cert: string;
         };
+        /** @enum {string} */
+        AsyncJobKind: "cert.issue.workspace" | "cert.issue.relay" | "dns.upsert" | "dns.delete" | "maintenance.gc";
+        /** @enum {string} */
+        AsyncJobStatus: "pending" | "running" | "succeeded" | "failed" | "dead" | "cancelled";
+        /** @enum {string} */
+        AsyncJobPhase: "pre_check" | "execute" | "post_check" | "done";
+        AsyncJob: {
+            id: components["schemas"]["Uuid"];
+            kind: components["schemas"]["AsyncJobKind"];
+            dedupe_key: string;
+            status: components["schemas"]["AsyncJobStatus"];
+            phase: components["schemas"]["AsyncJobPhase"];
+            attempt: number;
+            max_attempts: number;
+            locked_by?: string;
+            /** Format: date-time */
+            lease_expires_at?: string;
+            /** Format: date-time */
+            run_at: string;
+            last_error?: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            checkpoint?: {
+                [key: string]: unknown;
+            };
+            result?: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: date-time */
+            finished_at?: string;
+        };
+        AsyncJobCreate: {
+            kind: components["schemas"]["AsyncJobKind"];
+            /** @description cert.issue.workspace 目标 workspace 名称 */
+            workspace?: string;
+            /** @description cert.issue.relay 目标 relay 名称 */
+            relay_name?: string;
+            /** @description 证书任务是否强制重签 */
+            force?: boolean;
+            /**
+             * @description dns.upsert / dns.delete 记录类型
+             * @enum {string}
+             */
+            record_type?: "A" | "AAAA" | "CNAME" | "TXT";
+            /** @description dns.upsert / dns.delete 完整域名 */
+            name?: string;
+            /** @description dns.upsert 记录值 */
+            content?: string;
+            /** @description dns.upsert TTL 秒数 */
+            ttl?: number;
+            /** @description Cloudflare 是否开启代理 */
+            proxied?: boolean;
+        };
     };
     responses: {
         /** @description 请求不合法（code BAD_REQUEST / BAD_NAME / INVALID_ARGUMENTS） */
@@ -2369,6 +2508,126 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    listJobs: {
+        parameters: {
+            query?: {
+                kind?: string;
+                status?: components["schemas"]["AsyncJobStatus"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJob"][];
+                };
+            };
+        };
+    };
+    createJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AsyncJobCreate"];
+            };
+        };
+        responses: {
+            /** @description 已入队或复用在途任务 */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJob"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+        };
+    };
+    getJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJob"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    retryJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已重新入队（阶段重置为 pre_check） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJob"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    cancelJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已取消 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AsyncJob"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     getServer: {

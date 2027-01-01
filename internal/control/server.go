@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc"
 
 	"agentd/internal/identity"
+	"agentd/internal/jobs"
 	"agentd/internal/pki"
 	"agentd/internal/pqc"
 	"agentd/internal/store"
@@ -35,6 +36,7 @@ type Server struct {
 	Store       *store.Store
 	Coordinator *Coordinator
 	Certs       *CertManager
+	Jobs        *jobs.Runner
 	ControlCA   *pqc.CA
 	ControlGRPC *ControlGRPC
 	TLS         *tlsutil.Source // dev self-signed CA pool for workspace certs
@@ -133,6 +135,8 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 		}
 	}
 	s.Certs = NewCertManager(s.Store, issuers, cfg.DNSZones(), cfg.DefaultDNSProvider, lg)
+	s.Jobs = jobs.NewRunner(s.Store, jobs.Options{Logger: lg})
+	RegisterAsyncJobs(s.Jobs, s.Store, s.Certs)
 
 	bootstrap := ""
 	if cfg.RelayJoinTokenEnv != "" {
@@ -264,7 +268,7 @@ func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
 	errLog := log.New(&slogWriter{s.log}, "", 0)
 	oidc := NewOIDCAuth(s.Config.OIDC)
-	admin := &Admin{C: s.Coordinator, Config: s.Config, Domain: s.Config.Domain, OIDC: oidc, ControlCAPEM: s.ControlCA.CertPEM}
+	admin := &Admin{C: s.Coordinator, Config: s.Config, Domain: s.Config.Domain, OIDC: oidc, ControlCAPEM: s.ControlCA.CertPEM, Jobs: s.Jobs}
 	if oidc != nil {
 		oidc.SetStore(s.Store)
 		oidc.SetIdentityHook(admin.oidcIdentityHook)
@@ -272,8 +276,10 @@ func (s *Server) Run(ctx context.Context) error {
 	adminSrv := &http.Server{Handler: admin.Handler(s.token, s.ui), ReadHeaderTimeout: 10 * time.Second, ErrorLog: errLog}
 
 	go s.ControlGRPC.RunNotifyListener(ctx)
+	go s.Jobs.Run(ctx)
 	go s.Coordinator.RenewLoop(ctx)
 	go s.Certs.Loop(ctx)
+	go s.maintenanceLoop(ctx)
 
 	errc := make(chan error, 2)
 	go func() { errc <- s.grpcSrv.Serve(s.grpcLn) }()
@@ -297,6 +303,28 @@ func (s *Server) Run(ctx context.Context) error {
 		err = nil
 	}
 	return err
+}
+
+// maintenanceLoop periodically enqueues a globally deduplicated maintenance GC
+// job into PostgreSQL so only one agentserver replica performs pruning per cycle.
+func (s *Server) maintenanceLoop(ctx context.Context) {
+	if s.Jobs == nil {
+		return
+	}
+	t := time.NewTicker(10 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _, _ = s.Jobs.Enqueue(ctx, store.EnqueueJobRequest{
+				Kind:        JobKindMaintenanceGC,
+				DedupeKey:   "maintenance:gc",
+				MaxAttempts: 2,
+			})
+		}
+	}
 }
 
 // autocertCache keeps agentserver's ACME state in Postgres.

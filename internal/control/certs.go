@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"agentd/internal/jobs"
 	"agentd/internal/pki"
 	"agentd/internal/store"
 )
@@ -35,9 +36,7 @@ type CertManager struct {
 	onReady      func(ctx context.Context, ws string)
 	onRelayReady func(ctx context.Context, relayName, host string, cert *RelayTLSCert)
 	dynamic      *dynamicIssuerResolver
-
-	mu       sync.Mutex
-	inflight map[string]bool
+	runner       *jobs.Runner
 }
 
 // RelayTLSCert is a TLS leaf certificate for a relay's own public hostname,
@@ -90,7 +89,54 @@ func NewCertManager(st *store.Store, issuers map[string]Issuer, zones map[string
 	if st != nil {
 		dyn = &dynamicIssuerResolver{st: st}
 	}
-	return &CertManager{st: st, issuers: issuers, zones: z, def: def, log: log, dynamic: dyn, inflight: map[string]bool{}}
+	return &CertManager{st: st, issuers: issuers, zones: z, def: def, log: log, dynamic: dyn}
+}
+
+// SetJobRunner binds the PostgreSQL-backed durable async job runner so all
+// certificate issuance, renewal, and DNS record operations are persisted and
+// globally deduplicated across agentserver replicas.
+func (m *CertManager) SetJobRunner(r *jobs.Runner) { m.runner = r }
+
+// dnsClientForDomain resolves the DNSClient responsible for domain (checking
+// dynamic instance_settings DNS providers first, then static config issuers).
+func (m *CertManager) dnsClientForDomain(ctx context.Context, domain string) (DNSClient, string, error) {
+	is, name, err := m.issuerForDomain(ctx, domain)
+	if err != nil {
+		return nil, name, err
+	}
+	if ai, ok := is.(*ACMEIssuer); ok && ai.DNS != nil {
+		return ai.DNS, name, nil
+	}
+	return nil, name, fmt.Errorf("unknown dns provider for domain %s (resolved issuer %q has no DNS client)", domain, name)
+}
+
+// EnqueueDNSUpsert schedules an idempotent, durable DNS record upsert job.
+func (m *CertManager) EnqueueDNSUpsert(ctx context.Context, p DNSRecordJobPayload) (store.AsyncJob, bool, error) {
+	if m == nil || m.runner == nil {
+		return store.AsyncJob{}, false, errors.New("async job runner is not initialized")
+	}
+	rt := strings.ToUpper(strings.TrimSpace(p.RecordType))
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(p.Name), "."))
+	p.RecordType, p.Name = rt, name
+	return m.runner.Enqueue(ctx, store.EnqueueJobRequest{
+		Kind:      JobKindDNSUpsert,
+		DedupeKey: fmt.Sprintf("dns:%s:%s", rt, name),
+		Payload:   p,
+	})
+}
+
+// EnqueueDNSDelete schedules an idempotent, durable DNS record deletion job.
+func (m *CertManager) EnqueueDNSDelete(ctx context.Context, recordType, name string) (store.AsyncJob, bool, error) {
+	if m == nil || m.runner == nil {
+		return store.AsyncJob{}, false, errors.New("async job runner is not initialized")
+	}
+	rt := strings.ToUpper(strings.TrimSpace(recordType))
+	n := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
+	return m.runner.Enqueue(ctx, store.EnqueueJobRequest{
+		Kind:      JobKindDNSDelete,
+		DedupeKey: fmt.Sprintf("dns:%s:%s", rt, n),
+		Payload:   DNSRecordJobPayload{RecordType: rt, Name: n},
+	})
 }
 
 // ProviderFor names the dns provider that issues certificates under domain:
@@ -192,8 +238,8 @@ func (m *CertManager) relayNeedsRenewal(ctx context.Context, host string) bool {
 	return time.Until(*c.NotAfter) < RenewBefore
 }
 
-// EnsureRelay starts background TLS certificate issuance for a relay's own
-// public hostname when a non-selfsigned issuer covers it.
+// EnsureRelay enqueues a durable PostgreSQL async job to issue or renew a
+// relay's public TLS certificate when a non-selfsigned issuer covers it.
 func (m *CertManager) EnsureRelay(ctx context.Context, relay store.Relay, force bool) {
 	if m == nil || m.st == nil {
 		return
@@ -205,24 +251,20 @@ func (m *CertManager) EnsureRelay(ctx context.Context, relay store.Relay, force 
 	if !force && !m.relayNeedsRenewal(ctx, host) {
 		return
 	}
-	key := "relay:" + host
-	m.mu.Lock()
-	if m.inflight[key] {
-		m.mu.Unlock()
+	if m.runner != nil {
+		if _, _, err := m.runner.Enqueue(ctx, store.EnqueueJobRequest{
+			Kind:      JobKindCertRelay,
+			DedupeKey: "relay:" + host,
+			Payload:   relayCertJobPayload{RelayName: relay.Name, Host: host, Force: force},
+		}); err != nil {
+			m.log.Error("enqueue relay TLS cert job failed", "relay", relay.Name, "host", host, "err", err)
+		}
 		return
 	}
-	m.inflight[key] = true
-	m.mu.Unlock()
-	go func() {
-		defer func() {
-			m.mu.Lock()
-			delete(m.inflight, key)
-			m.mu.Unlock()
-		}()
-		if err := m.IssueRelayNow(context.Background(), relay); err != nil {
-			m.log.Error("relay TLS certificate issuance failed", "relay", relay.Name, "host", host, "err", err)
-		}
-	}()
+	// Unit tests that construct CertManager without a Server/Runner run inline.
+	if err := m.IssueRelayNow(ctx, relay); err != nil {
+		m.log.Error("relay TLS certificate issuance failed", "relay", relay.Name, "host", host, "err", err)
+	}
 }
 
 // IssueRelayNow synchronously issues a public TLS certificate for a relay's
@@ -278,28 +320,26 @@ func (m *CertManager) Reconcile(ctx context.Context) {
 	}
 }
 
-// Ensure starts issuance in the background when needed (or always with force).
+// Ensure enqueues a durable PostgreSQL async job to issue or renew a
+// workspace's wildcard certificate when needed (or always with force).
 func (m *CertManager) Ensure(ctx context.Context, ws store.Workspace, force bool) {
 	if !force && !m.needsRenewal(ctx, ws) {
 		return
 	}
-	m.mu.Lock()
-	if m.inflight[ws.Name] {
-		m.mu.Unlock()
+	if m.runner != nil {
+		if _, _, err := m.runner.Enqueue(ctx, store.EnqueueJobRequest{
+			Kind:      JobKindCertWorkspace,
+			DedupeKey: "workspace:" + ws.Name,
+			Payload:   workspaceCertJobPayload{Workspace: ws.Name, Force: force},
+		}); err != nil {
+			m.log.Error("enqueue workspace cert job failed", "workspace", ws.Name, "err", err)
+		}
 		return
 	}
-	m.inflight[ws.Name] = true
-	m.mu.Unlock()
-	go func() {
-		defer func() {
-			m.mu.Lock()
-			delete(m.inflight, ws.Name)
-			m.mu.Unlock()
-		}()
-		if err := m.IssueNow(context.Background(), ws); err != nil {
-			m.log.Error("certificate issuance failed", "workspace", ws.Name, "err", err)
-		}
-	}()
+	// Unit tests that construct CertManager without a Server/Runner run inline.
+	if err := m.IssueNow(ctx, ws); err != nil {
+		m.log.Error("certificate issuance failed", "workspace", ws.Name, "err", err)
+	}
 }
 
 // IssueNow issues synchronously and records the result.

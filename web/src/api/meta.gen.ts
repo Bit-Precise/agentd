@@ -2267,6 +2267,582 @@ export const meta: Meta = {
         "$name": "AuditEvent"
       }
     },
+    "listJobs": {
+      "id": "listJobs",
+      "method": "GET",
+      "path": "/jobs",
+      "tag": "jobs",
+      "summary": "查询异步任务列表",
+      "description": "列出 agentserver 多副本共享的 PostgreSQL 异步任务（证书签发/续期、DNS 记录变更、周期清理等），按创建时间倒序返回。",
+      "pathParams": [],
+      "query": [
+        {
+          "name": "kind",
+          "description": "",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "status",
+          "description": "",
+          "schema": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "dead",
+              "cancelled"
+            ],
+            "$name": "AsyncJobStatus"
+          }
+        },
+        {
+          "name": "limit",
+          "description": "",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100
+          }
+        }
+      ],
+      "bodyRequired": false,
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "dedupe_key",
+            "status",
+            "phase",
+            "attempt",
+            "max_attempts",
+            "run_at",
+            "created_at",
+            "updated_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "cert.issue.workspace",
+                "cert.issue.relay",
+                "dns.upsert",
+                "dns.delete",
+                "maintenance.gc"
+              ],
+              "$name": "AsyncJobKind"
+            },
+            "dedupe_key": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "running",
+                "succeeded",
+                "failed",
+                "dead",
+                "cancelled"
+              ],
+              "$name": "AsyncJobStatus"
+            },
+            "phase": {
+              "type": "string",
+              "enum": [
+                "pre_check",
+                "execute",
+                "post_check",
+                "done"
+              ],
+              "$name": "AsyncJobPhase"
+            },
+            "attempt": {
+              "type": "integer"
+            },
+            "max_attempts": {
+              "type": "integer"
+            },
+            "locked_by": {
+              "type": "string"
+            },
+            "lease_expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "run_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "last_error": {
+              "type": "string"
+            },
+            "payload": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "checkpoint": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "result": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "updated_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "finished_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "$name": "AsyncJob"
+        }
+      }
+    },
+    "createJob": {
+      "id": "createJob",
+      "method": "POST",
+      "path": "/jobs",
+      "tag": "jobs",
+      "summary": "创建异步任务（DNS 变更 / 证书操作 / 清理）",
+      "description": "将异步任务持久化写入 PostgreSQL 队列，并按 (kind, dedupe_key) 进行全局幂等去重。",
+      "pathParams": [],
+      "query": [],
+      "body": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cert.issue.workspace",
+              "cert.issue.relay",
+              "dns.upsert",
+              "dns.delete",
+              "maintenance.gc"
+            ],
+            "$name": "AsyncJobKind"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "cert.issue.workspace 目标 workspace 名称"
+          },
+          "relay_name": {
+            "type": "string",
+            "description": "cert.issue.relay 目标 relay 名称"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "证书任务是否强制重签"
+          },
+          "record_type": {
+            "type": "string",
+            "enum": [
+              "A",
+              "AAAA",
+              "CNAME",
+              "TXT"
+            ],
+            "description": "dns.upsert / dns.delete 记录类型"
+          },
+          "name": {
+            "type": "string",
+            "description": "dns.upsert / dns.delete 完整域名"
+          },
+          "content": {
+            "type": "string",
+            "description": "dns.upsert 记录值"
+          },
+          "ttl": {
+            "type": "integer",
+            "description": "dns.upsert TTL 秒数"
+          },
+          "proxied": {
+            "type": "boolean",
+            "description": "Cloudflare 是否开启代理"
+          }
+        },
+        "$name": "AsyncJobCreate"
+      },
+      "bodyRequired": true
+    },
+    "getJob": {
+      "id": "getJob",
+      "method": "GET",
+      "path": "/jobs/{jobId}",
+      "tag": "jobs",
+      "summary": "查看异步任务详情",
+      "description": "",
+      "pathParams": [
+        "jobId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "dedupe_key",
+          "status",
+          "phase",
+          "attempt",
+          "max_attempts",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cert.issue.workspace",
+              "cert.issue.relay",
+              "dns.upsert",
+              "dns.delete",
+              "maintenance.gc"
+            ],
+            "$name": "AsyncJobKind"
+          },
+          "dedupe_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "dead",
+              "cancelled"
+            ],
+            "$name": "AsyncJobStatus"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "pre_check",
+              "execute",
+              "post_check",
+              "done"
+            ],
+            "$name": "AsyncJobPhase"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "locked_by": {
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "checkpoint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "$name": "AsyncJob"
+      }
+    },
+    "retryJob": {
+      "id": "retryJob",
+      "method": "POST",
+      "path": "/jobs/{jobId}/retry",
+      "tag": "jobs",
+      "summary": "重试失败/终态/已取消的异步任务",
+      "description": "",
+      "pathParams": [
+        "jobId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "dedupe_key",
+          "status",
+          "phase",
+          "attempt",
+          "max_attempts",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cert.issue.workspace",
+              "cert.issue.relay",
+              "dns.upsert",
+              "dns.delete",
+              "maintenance.gc"
+            ],
+            "$name": "AsyncJobKind"
+          },
+          "dedupe_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "dead",
+              "cancelled"
+            ],
+            "$name": "AsyncJobStatus"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "pre_check",
+              "execute",
+              "post_check",
+              "done"
+            ],
+            "$name": "AsyncJobPhase"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "locked_by": {
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "checkpoint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "$name": "AsyncJob"
+      }
+    },
+    "cancelJob": {
+      "id": "cancelJob",
+      "method": "POST",
+      "path": "/jobs/{jobId}/cancel",
+      "tag": "jobs",
+      "summary": "取消等待中或执行中的异步任务",
+      "description": "",
+      "pathParams": [
+        "jobId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "dedupe_key",
+          "status",
+          "phase",
+          "attempt",
+          "max_attempts",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cert.issue.workspace",
+              "cert.issue.relay",
+              "dns.upsert",
+              "dns.delete",
+              "maintenance.gc"
+            ],
+            "$name": "AsyncJobKind"
+          },
+          "dedupe_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "dead",
+              "cancelled"
+            ],
+            "$name": "AsyncJobStatus"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "pre_check",
+              "execute",
+              "post_check",
+              "done"
+            ],
+            "$name": "AsyncJobPhase"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "locked_by": {
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "checkpoint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "$name": "AsyncJob"
+      }
+    },
     "getServer": {
       "id": "getServer",
       "method": "GET",
@@ -7425,6 +8001,128 @@ export const meta: Meta = {
       "itemActions": [],
       "collectionActions": [],
       "label": "events"
+    },
+    {
+      "key": "jobs",
+      "tag": "jobs",
+      "title": "基于 PostgreSQL 的持久化异步任务队列（证书签发、DNS 记录管理、周期清理）",
+      "scope": "global",
+      "list": "listJobs",
+      "item": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "dedupe_key",
+          "status",
+          "phase",
+          "attempt",
+          "max_attempts",
+          "run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cert.issue.workspace",
+              "cert.issue.relay",
+              "dns.upsert",
+              "dns.delete",
+              "maintenance.gc"
+            ],
+            "$name": "AsyncJobKind"
+          },
+          "dedupe_key": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "dead",
+              "cancelled"
+            ],
+            "$name": "AsyncJobStatus"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "pre_check",
+              "execute",
+              "post_check",
+              "done"
+            ],
+            "$name": "AsyncJobPhase"
+          },
+          "attempt": {
+            "type": "integer"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "locked_by": {
+            "type": "string"
+          },
+          "lease_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "checkpoint": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "$name": "AsyncJob"
+      },
+      "idField": "id",
+      "idParam": "jobId",
+      "create": "createJob",
+      "get": "getJob",
+      "itemActions": [
+        "retryJob",
+        "cancelJob"
+      ],
+      "collectionActions": [],
+      "label": "jobs"
     },
     {
       "key": "server",
