@@ -2288,7 +2288,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "agentserver 的公钥，只用于 relay 会话（relay 配置的 `control.public_key`）",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "version": {
@@ -2898,7 +2898,7 @@ export const meta: Meta = {
             "public_key": {
               "type": "string",
               "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "status": {
@@ -3012,7 +3012,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -3105,7 +3105,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -3596,8 +3596,8 @@ export const meta: Meta = {
             },
             "public_key": {
               "type": "string",
-              "description": "Ed25519 公钥，base64url 无填充，43 字符",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "role_caps": {
@@ -3744,8 +3744,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "role_caps": {
@@ -3917,8 +3917,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "role_caps": {
@@ -4078,7 +4078,7 @@ export const meta: Meta = {
             "public_key": {
               "type": "string",
               "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "status": {
@@ -4170,7 +4170,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -4238,7 +4238,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -6254,8 +6254,8 @@ export const meta: Meta = {
             },
             "public_key": {
               "type": "string",
-              "description": "Ed25519 公钥，base64url 无填充，43 字符",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "url": {
@@ -6319,8 +6319,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "url": {
@@ -6378,8 +6378,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "url": {
@@ -6596,8 +6596,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "url": {
@@ -7499,7 +7499,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -7724,8 +7724,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "role_caps": {
@@ -7871,7 +7871,7 @@ export const meta: Meta = {
           "public_key": {
             "type": "string",
             "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -8399,8 +8399,8 @@ export const meta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "url": {

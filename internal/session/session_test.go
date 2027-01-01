@@ -2,7 +2,6 @@ package session
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -11,16 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"agentd/internal/identity"
+	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
 )
 
-func keys(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+func keys(t *testing.T) (identity.PublicKey, identity.PrivateKey) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(nil)
+	priv, err := identity.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pub, priv
+	return identity.Public(priv), priv
 }
 
 type result struct {
@@ -29,7 +30,7 @@ type result struct {
 	err   error
 }
 
-func handshake(t *testing.T, clientPriv ed25519.PrivateKey, serverPub ed25519.PublicKey, serverPriv ed25519.PrivateKey, decide DecideFunc, hello *pb.ClientHello) (*Conn, *pb.ServerHello, error, result) {
+func handshake(t *testing.T, clientPriv identity.PrivateKey, serverPub identity.PublicKey, serverPriv identity.PrivateKey, decide DecideFunc, hello *pb.ClientHello) (*Conn, *pb.ServerHello, error, result) {
 	t.Helper()
 	a, b := net.Pipe()
 	done := make(chan result, 1)
@@ -45,15 +46,15 @@ func handshake(t *testing.T, clientPriv ed25519.PrivateKey, serverPub ed25519.Pu
 	return c, sh, err, r
 }
 
-func okDecide(_ *pb.ClientHello, _ ed25519.PublicKey) *pb.ServerHello {
+func okDecide(_ *pb.ClientHello, _ identity.PublicKey) *pb.ServerHello {
 	return &pb.ServerHello{Status: pb.Status_OK, Workspace: "home.example.com", Name: "laptop"}
 }
 
 func TestHandshakeAndDataTransfer(t *testing.T) {
 	cpub, cpriv := keys(t)
 	spub, spriv := keys(t)
-	var gotIdentity ed25519.PublicKey
-	decide := func(h *pb.ClientHello, id ed25519.PublicKey) *pb.ServerHello {
+	var gotIdentity identity.PublicKey
+	decide := func(h *pb.ClientHello, id identity.PublicKey) *pb.ServerHello {
 		gotIdentity = id
 		return okDecide(h, id)
 	}
@@ -66,7 +67,7 @@ func TestHandshakeAndDataTransfer(t *testing.T) {
 	if !bytes.Equal(gotIdentity, cpub) || !bytes.Equal(r.conn.RemoteIdentity(), cpub) || !bytes.Equal(c.RemoteIdentity(), spub) {
 		t.Fatal("identities not propagated")
 	}
-	if sh.Name != "laptop" || !bytes.Equal(sh.ServerIdentity, spub) || len(sh.SessionId) != 16 || sh.Version != 1 {
+	if sh.Name != "laptop" || !bytes.Equal(sh.ServerIdentity, spub) || len(sh.SessionId) != 16 || sh.Version != wire.MinorVersion {
 		t.Fatalf("server hello: %v", sh)
 	}
 	payload := make([]byte, 1<<20+123)
@@ -98,14 +99,14 @@ func TestWrongResponderKeyFails(t *testing.T) {
 		t.Fatal("client accepted a responder with the wrong static key")
 	}
 	if r.err == nil {
-		t.Fatal("server should fail to decrypt message 1")
+		t.Fatal("server should see connection closed after client rejects server auth")
 	}
 }
 
 func TestRejectionIsDeliveredToClient(t *testing.T) {
 	_, cpriv := keys(t)
 	spub, spriv := keys(t)
-	decide := func(*pb.ClientHello, ed25519.PublicKey) *pb.ServerHello {
+	decide := func(*pb.ClientHello, identity.PublicKey) *pb.ServerHello {
 		return &pb.ServerHello{Status: pb.Status_NOT_A_MEMBER, Message: "removed"}
 	}
 	_, sh, err, r := handshake(t, cpriv, spub, spriv, decide, &pb.ClientHello{})
@@ -123,7 +124,7 @@ func TestIdentityMismatchRejected(t *testing.T) {
 	spub, spriv := keys(t)
 	otherPub, _ := keys(t)
 	called := false
-	decide := func(*pb.ClientHello, ed25519.PublicKey) *pb.ServerHello { called = true; return &pb.ServerHello{} }
+	decide := func(*pb.ClientHello, identity.PublicKey) *pb.ServerHello { called = true; return &pb.ServerHello{} }
 	_, _, err, _ := handshake(t, cpriv, spub, spriv, decide, &pb.ClientHello{Identity: otherPub})
 	var he *HelloError
 	if !errors.As(err, &he) || he.Hello.Status != pb.Status_IDENTITY_MISMATCH || called {
@@ -160,63 +161,72 @@ func TestRekeyKeepsBothSidesInSync(t *testing.T) {
 			c.Write([]byte{byte(i)})
 		}
 	}()
-	buf := make([]byte, 1)
-	for i := 0; i < 50; i++ {
-		if _, err := io.ReadFull(r.conn, buf); err != nil || buf[0] != byte(i) {
-			t.Fatalf("message %d: %v %v", i, buf, err)
-		}
+	buf := make([]byte, 50)
+	if _, err := io.ReadFull(r.conn, buf); err != nil {
+		t.Fatal(err)
 	}
 	<-writerDone
+	for i, b := range buf {
+		if b != byte(i) {
+			t.Fatalf("byte %d = %d", i, b)
+		}
+	}
 }
 
-func TestMuxOverSession(t *testing.T) {
+func TestYamuxOverSession(t *testing.T) {
 	_, cpriv := keys(t)
 	spub, spriv := keys(t)
 	c, _, err, r := handshake(t, cpriv, spub, spriv, okDecide, &pb.ClientHello{})
 	if err != nil || r.err != nil {
 		t.Fatal(err, r.err)
 	}
-	cm, err := NewMux(c, true)
+	cmux, err := NewMux(c, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cm.Close()
-	sm, err := NewMux(r.conn, false)
+	defer cmux.Close()
+	smux, err := NewMux(r.conn, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sm.Close()
-	errc := make(chan error, 1)
+	defer smux.Close()
+
 	go func() {
-		s, err := sm.AcceptStream()
-		if err != nil {
-			errc <- err
-			return
+		for {
+			s, err := smux.AcceptStream()
+			if err != nil {
+				return
+			}
+			go func(s *Stream) {
+				defer s.Close()
+				io.Copy(s, s)
+			}(s)
 		}
-		data, err := io.ReadAll(s)
-		if err != nil {
-			errc <- err
-			return
-		}
-		s.Write(append([]byte("echo:"), data...))
-		s.CloseWrite()
-		errc <- nil
 	}()
-	s, err := cm.OpenStream(t.Context())
-	if err != nil {
-		t.Fatal(err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			s, err := cmux.OpenStream(t.Context())
+			if err != nil {
+				t.Errorf("open %d: %v", i, err)
+				return
+			}
+			defer s.Close()
+			msg := bytes.Repeat([]byte{byte(i + 1)}, 1024)
+			if _, err := s.Write(msg); err != nil {
+				t.Errorf("write: %v", err)
+				return
+			}
+			s.CloseWrite()
+			got, err := io.ReadAll(s)
+			if err != nil || !bytes.Equal(got, msg) {
+				t.Errorf("echo %d: %v len=%d", i, err, len(got))
+			}
+		}(i)
 	}
-	s.Write([]byte("hello"))
-	s.CloseWrite()
-	s.SetReadDeadline(time.Now().Add(5 * time.Second))
-	got, err := io.ReadAll(s)
-	if err != nil || string(got) != "echo:hello" {
-		t.Fatalf("got %q %v", got, err)
-	}
-	if err := <-errc; err != nil {
-		t.Fatal(err)
-	}
-	if s.StreamID()%2 != 1 {
-		t.Fatalf("client stream id %d should be odd", s.StreamID())
-	}
+	wg.Wait()
+	_ = time.Second
 }

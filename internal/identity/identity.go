@@ -1,13 +1,18 @@
-// Package identity holds node keys, the Ed25519 to X25519 derivation, key
-// encoding, instance names and the agentd:// URI forms (design 3.1, protocol 3.1, 8).
+// Package identity holds post-quantum ML-DSA-65 identity keys, canonical key
+// encoding, instance names, and the agentd:// URI forms (design 3.1, protocol 3.1, 8).
+//
+// Every identity key (node, workspace, group, relay, edge, agentserver) is an
+// ML-DSA-65 (FIPS 204) key pair backed by Go 1.27 stdlib crypto/mldsa.
+// Private keys are stored as 32-byte seeds (mldsa.PrivateKeySize).
+// Public keys are 1952 bytes (mldsa.MLDSA65().PublicKeySize()), encoded as
+// unpadded base64url (2603 characters).
 package identity
 
 import (
 	"bufio"
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha512"
+	"crypto/mldsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,22 +21,52 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"filippo.io/edwards25519"
 )
 
-const keyHeader = "# agentd node key v1\n"
+const (
+	keyHeader = "# agentd ML-DSA-65 key v2\n"
 
-// GenerateKey returns a new Ed25519 private key.
-func GenerateKey() (ed25519.PrivateKey, error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	return priv, err
+	// SeedSize is the ML-DSA-65 private key seed size in bytes (32).
+	SeedSize = mldsa.PrivateKeySize
+	// PublicKeySize is the raw ML-DSA-65 public key size in bytes (1952).
+	PublicKeySize = 1952
+	// SignatureSize is the raw ML-DSA-65 signature size in bytes (3309).
+	SignatureSize = 3309
+	// EncodedPublicKeyLen is base64.RawURLEncoding.EncodedLen(PublicKeySize) (2603).
+	EncodedPublicKeyLen = 2603
+)
+
+// PrivateKey is an ML-DSA-65 private key.
+type PrivateKey = *mldsa.PrivateKey
+
+// PublicKey is the raw 1952-byte ML-DSA-65 public key encoding.
+type PublicKey = []byte
+
+// GenerateKey returns a brand-new ML-DSA-65 private key.
+func GenerateKey() (PrivateKey, error) {
+	return mldsa.GenerateKey(mldsa.MLDSA65())
+}
+
+// NewKeyFromSeed reconstructs an ML-DSA-65 private key from its 32-byte seed.
+func NewKeyFromSeed(seed []byte) (PrivateKey, error) {
+	if len(seed) != SeedSize {
+		return nil, fmt.Errorf("ML-DSA-65 seed must be %d bytes, got %d", SeedSize, len(seed))
+	}
+	return mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+}
+
+// ParsePublicKey validates a raw 1952-byte ML-DSA-65 public key.
+func ParsePublicKey(pub []byte) (*mldsa.PublicKey, error) {
+	if len(pub) != PublicKeySize {
+		return nil, fmt.Errorf("ML-DSA-65 public key must be %d bytes, got %d", PublicKeySize, len(pub))
+	}
+	return mldsa.NewPublicKey(mldsa.MLDSA65(), pub)
 }
 
 // LoadKey reads a key file. Accepted contents: the canonical format
-// ("private-key: <base64url seed>"), or a bare 32-byte seed in base64url or
-// standard base64 (as mounted from a Kubernetes Secret).
-func LoadKey(path string) (ed25519.PrivateKey, error) {
+// ("private-key: <base64url 32-byte seed>"), or a bare 32-byte seed in
+// base64url or standard base64 (as mounted from a Kubernetes Secret).
+func LoadKey(path string) (PrivateKey, error) {
 	st, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -47,7 +82,7 @@ func LoadKey(path string) (ed25519.PrivateKey, error) {
 }
 
 // ParseKey parses key file contents (see LoadKey).
-func ParseKey(data []byte) (ed25519.PrivateKey, error) {
+func ParseKey(data []byte) (PrivateKey, error) {
 	var seedText string
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
@@ -70,19 +105,19 @@ func ParseKey(data []byte) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("key file: %w", err)
 	}
-	if len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("key file: seed must be %d bytes, got %d", ed25519.SeedSize, len(seed))
+	if len(seed) != SeedSize {
+		return nil, fmt.Errorf("key file: seed must be %d bytes, got %d", SeedSize, len(seed))
 	}
-	return ed25519.NewKeyFromSeed(seed), nil
+	return NewKeyFromSeed(seed)
 }
 
 // SaveKey writes priv in the canonical format with mode 0600, creating the
 // directory (0700) if needed.
-func SaveKey(path string, priv ed25519.PrivateKey) error {
+func SaveKey(path string, priv PrivateKey) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	content := keyHeader + "private-key: " + base64.RawURLEncoding.EncodeToString(priv.Seed()) + "\n"
+	content := keyHeader + "private-key: " + base64.RawURLEncoding.EncodeToString(priv.Bytes()) + "\n"
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return err
@@ -92,7 +127,7 @@ func SaveKey(path string, priv ed25519.PrivateKey) error {
 
 // LoadOrCreateKey loads path, or generates and saves a new key if the file does
 // not exist. created reports whether a new key was generated.
-func LoadOrCreateKey(path string) (priv ed25519.PrivateKey, created bool, err error) {
+func LoadOrCreateKey(path string) (priv PrivateKey, created bool, err error) {
 	priv, err = LoadKey(path)
 	if err == nil {
 		return priv, false, nil
@@ -110,49 +145,33 @@ func LoadOrCreateKey(path string) (priv ed25519.PrivateKey, created bool, err er
 	return priv, true, nil
 }
 
-// Public returns the public half of priv.
-func Public(priv ed25519.PrivateKey) ed25519.PublicKey {
-	return priv.Public().(ed25519.PublicKey)
+// Public returns the raw 1952-byte ML-DSA-65 public key of priv.
+func Public(priv PrivateKey) PublicKey {
+	return priv.PublicKey().Bytes()
 }
 
-// X25519Private derives the X25519 private key used by Noise from an Ed25519
-// private key (libsodium crypto_sign_ed25519_sk_to_curve25519).
-func X25519Private(priv ed25519.PrivateKey) []byte {
-	h := sha512.Sum512(priv.Seed())
-	out := make([]byte, 32)
-	copy(out, h[:32])
-	out[0] &= 248
-	out[31] &= 127
-	out[31] |= 64
-	return out
+// Fingerprint returns a short human-readable SHA-256 prefix for logs.
+func Fingerprint(pub []byte) string {
+	sum := sha256.Sum256(pub)
+	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// X25519Public derives the X25519 public key from an Ed25519 public key
-// (birational map u = (1+y)/(1-y)).
-func X25519Public(pub ed25519.PublicKey) ([]byte, error) {
-	if len(pub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("public key must be %d bytes", ed25519.PublicKeySize)
-	}
-	p, err := new(edwards25519.Point).SetBytes(pub)
-	if err != nil {
-		return nil, fmt.Errorf("invalid Ed25519 public key: %w", err)
-	}
-	return p.BytesMontgomery(), nil
-}
-
-// EncodeKey renders a public key as base64url without padding (43 characters).
+// EncodeKey renders a public key as base64url without padding.
 func EncodeKey(pub []byte) string { return base64.RawURLEncoding.EncodeToString(pub) }
 
-// DecodeKey parses a 43-character base64url public key, optionally prefixed
-// with "agentd://".
+// DecodeKey parses a base64url-encoded ML-DSA-65 public key (2603 characters),
+// optionally prefixed with "agentd://".
 func DecodeKey(s string) ([]byte, error) {
 	s = strings.TrimPrefix(strings.TrimSpace(s), "agentd://")
-	if len(s) != 43 {
-		return nil, fmt.Errorf("public key must be 43 base64url characters, got %d", len(s))
+	if len(s) != EncodedPublicKeyLen {
+		return nil, fmt.Errorf("ML-DSA-65 public key must be %d base64url characters, got %d", EncodedPublicKeyLen, len(s))
 	}
 	b, err := base64.RawURLEncoding.DecodeString(s)
 	if err != nil {
 		return nil, fmt.Errorf("invalid public key: %w", err)
+	}
+	if _, err := ParsePublicKey(b); err != nil {
+		return nil, err
 	}
 	return b, nil
 }

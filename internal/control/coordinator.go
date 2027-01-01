@@ -3,7 +3,6 @@ package control
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/identity"
 	"agentd/internal/routes"
 	"agentd/internal/store"
 	"agentd/internal/wire"
@@ -30,7 +30,7 @@ const (
 // Options configure a Coordinator.
 type Options struct {
 	Store     *store.Store
-	ServerKey ed25519.PrivateKey
+	ServerKey identity.PrivateKey
 	Certs     *CertManager
 	Logger    *slog.Logger
 	// RelayBootstrapToken lets relays and edges self-enroll with a shared
@@ -46,7 +46,7 @@ type Options struct {
 // PostgreSQL (leases, control_events + LISTEN/NOTIFY, entities).
 type Coordinator struct {
 	st        *store.Store
-	key       ed25519.PrivateKey
+	key       identity.PrivateKey
 	certs     *CertManager
 	log       *slog.Logger
 	bootstrap string
@@ -117,8 +117,8 @@ func (c *Coordinator) emitEvent(ctx context.Context, targetKind, targetName, wor
 // Store exposes the store (admin API, tests).
 func (c *Coordinator) Store() *store.Store { return c.st }
 
-// PublicKey is agentserver's own public key.
-func (c *Coordinator) PublicKey() []byte { return c.key.Public().(ed25519.PublicKey) }
+// PublicKey is agentserver's own ML-DSA-65 public key.
+func (c *Coordinator) PublicKey() []byte { return identity.Public(c.key) }
 
 // ---------------------------------------------------------------- roles
 

@@ -40,7 +40,7 @@ func ParseURI(s string) (URI, error) {
 		rest = rest[:i]
 	}
 	authority, path, hasPath := strings.Cut(rest, "/")
-	if !hasPath && !strings.Contains(authority, ".") && len(authority) == 43 {
+	if !hasPath && !strings.Contains(authority, ".") && len(authority) == EncodedPublicKeyLen {
 		key, err := DecodeKey(authority)
 		if err != nil {
 			return URI{}, err

@@ -2,15 +2,12 @@ package identity
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/base64"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/curve25519"
 )
 
 func TestKeyFileRoundTripAndPermissions(t *testing.T) {
@@ -24,11 +21,11 @@ func TestKeyFileRoundTripAndPermissions(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("second LoadOrCreateKey: created=%v err=%v", created, err)
 	}
-	if !bytes.Equal(priv, again) {
+	if !priv.Equal(again) {
 		t.Fatal("reloaded key differs")
 	}
 	data, _ := os.ReadFile(path)
-	if !strings.HasPrefix(string(data), "# agentd node key v1\nprivate-key: ") {
+	if !strings.HasPrefix(string(data), "# agentd ML-DSA-65 key v2\nprivate-key: ") {
 		t.Fatalf("unexpected key file format: %q", data)
 	}
 	if runtime.GOOS != "windows" {
@@ -54,34 +51,28 @@ func TestLoadKeyAcceptsStandardBase64Seed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadKey: %v", err)
 	}
-	if !bytes.Equal(priv.Seed(), seed) {
+	if !bytes.Equal(priv.Bytes(), seed) {
 		t.Fatalf("seed mismatch")
 	}
 }
 
-func TestX25519DerivationMatchesScalarBaseMult(t *testing.T) {
-	pub, priv, _ := ed25519.GenerateKey(nil)
-	xpriv := X25519Private(priv)
-	xpub, err := X25519Public(pub)
+func TestEncodeDecodeKey(t *testing.T) {
+	priv, err := GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, _ := curve25519.X25519(xpriv, curve25519.Basepoint)
-	if !bytes.Equal(xpub, want) {
-		t.Fatal("X25519 public key derived from Ed25519 public key does not match the derived private key")
+	pub := Public(priv)
+	if len(pub) != PublicKeySize {
+		t.Fatalf("pub len = %d, want %d", len(pub), PublicKeySize)
 	}
-}
-
-func TestEncodeDecodeKey(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
 	s := EncodeKey(pub)
-	if len(s) != 43 || strings.ContainsAny(s, "+/=") {
-		t.Fatalf("bad encoding %q", s)
+	if len(s) != EncodedPublicKeyLen || strings.ContainsAny(s, "+/=") {
+		t.Fatalf("bad encoding len=%d", len(s))
 	}
 	for _, in := range []string{s, "agentd://" + s} {
 		got, err := DecodeKey(in)
 		if err != nil || !bytes.Equal(got, pub) {
-			t.Fatalf("DecodeKey(%q) = %x, %v", in, got, err)
+			t.Fatalf("DecodeKey failed: %v", err)
 		}
 	}
 	if _, err := DecodeKey("short"); err == nil {
@@ -108,7 +99,8 @@ func TestValidLabel(t *testing.T) {
 }
 
 func TestParseURI(t *testing.T) {
-	pub, _, _ := ed25519.GenerateKey(nil)
+	priv, _ := GenerateKey()
+	pub := Public(priv)
 	k := EncodeKey(pub)
 	u, err := ParseURI("agentd://" + k)
 	if err != nil || !bytes.Equal(u.Key, pub) {
@@ -119,7 +111,7 @@ func TestParseURI(t *testing.T) {
 		t.Fatalf("name form: %+v %v", u, err)
 	}
 	u, err = ParseURI("agentd://home.agentsrv.example.com/group/pc")
-	if err != nil || u.Group != "pc" {
+	if err != nil || u.Workspace != "home.agentsrv.example.com" || u.Group != "pc" {
 		t.Fatalf("group form: %+v %v", u, err)
 	}
 	u, err = ParseURI("agentd://home.agentsrv.example.com/")

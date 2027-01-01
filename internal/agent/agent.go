@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -41,7 +40,7 @@ type Options struct {
 type Agent struct {
 	cfg   atomic.Pointer[Config]
 	dir   string
-	key   ed25519.PrivateKey
+	key   identity.PrivateKey
 	pub   []byte
 	wsKey []byte
 	opts  Options

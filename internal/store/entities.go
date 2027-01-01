@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -625,7 +624,7 @@ func (s *Store) ConsumeRelayToken(ctx context.Context, hash []byte) error {
 type Workspace struct {
 	Name             string
 	BaseDomain       string
-	PrivateKey       ed25519.PrivateKey
+	PrivateKey       identity.PrivateKey
 	PublicKey        []byte
 	Relay            string
 	RoutesVersion    uint64
@@ -1086,7 +1085,7 @@ func (s *Store) SetPolicyApplied(ctx context.Context, key []byte, version uint64
 type Group struct {
 	Workspace  string
 	Name       string
-	PrivateKey ed25519.PrivateKey
+	PrivateKey identity.PrivateKey
 	PublicKey  []byte
 	Members    []string
 }

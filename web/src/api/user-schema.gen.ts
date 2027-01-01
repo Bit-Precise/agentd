@@ -180,7 +180,7 @@ export interface components {
         Uuid: string;
         /** @description RFC 1123 label，小写，≤ 63 字符 */
         Label: string;
-        /** @description Ed25519 公钥，base64url 无填充，43 字符 */
+        /** @description ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符 */
         PublicKey: string;
         /** @enum {string} */
         WorkspaceStatus: "provisioning" | "active" | "disabled" | "failed" | "deleting" | "deleted";

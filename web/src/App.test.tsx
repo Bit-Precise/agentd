@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { App } from "./App";
 import { meta } from "./api/meta.gen";
 
-const key = "Rt7aBRt7aBRt7aBRt7aBRt7aBRt7aBRt7aBRt7aBRt7";
+const key = "A".repeat(2603);
 const fixtures: Record<string, unknown> = {
   "GET /api/v1/admin/instance": { domains: [{ name: "agentsrv.test", default: true }], dns_providers: [], certificate_issuers: [], auth_providers: [], rbac: { audiences: ["web_user", "agentd", "relay"], instance_roles: ["instance_admin"], workspace_roles: ["owner", "maintainer", "member"] } },
   "GET /api/v1/admin/domains": [{ name: "agentsrv.test", default: true }],

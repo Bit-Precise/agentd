@@ -44,7 +44,7 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 | **`agentserver`** | 无状态多副本（后端共享 PostgreSQL） | 控制面与管理平台：Workspace、用户与 RBAC、成员目录、分组与成员证书、路由表、策略渲染与预检、ACME DNS-01 证书签发、节点/组件租约与事件广播；**不承载任何业务数据流量** | PostgreSQL 内由 `state_key` AES-256-GCM 密封保存全量密钥 |
 | **`agentedge`** | 无状态多副本（可水平扩缩） | 独立 HTTP 服务边缘：终结 `*.<ws>` 公网与成员 HTTPS、执行服务策略与边缘鉴权、经单向 `SESSION_EDGE` 会话将 HTTP/1.1 反向代理至目标 Relay；**不接收 `agentd` 长连接** | **仅持有** Workspace 通配证书 `*.<ws>` |
 | **`agentrelay`** | 独立有状态实例池（各持唯一身份与精确域名） | 纯 Hub 节点接入与数据转发：维持 `agentd` 节点长连接、终结节点控制流、按控制面答案执行本机或跨 Relay（`SESSION_RELAY_PEER` 一跳）转发、为 `agentedge` 交付服务流、提供 STUN 反射 | **仅持有**自身单域名证书（如 `relay-1.<domain>`），**零 Workspace 通配私钥** |
-| **`agentd`** | 客户端守护进程 + CLI（macOS / Linux / Windows） | 设备端节点：按启用角色充当消费侧（`ingress`、`submitter`）和/或提供侧（`egress`、`service`、`executor`）；仅与当前主 Relay 维持一条数据面长连接 | 仅本机 Ed25519 节点私钥（`node.key`，0600），**零公网域名私钥** |
+| **`agentd`** | 客户端守护进程 + CLI（macOS / Linux / Windows） | 设备端节点：按启用角色充当消费侧（`ingress`、`submitter`）和/或提供侧（`egress`、`service`、`executor`）；仅与当前主 Relay 维持一条数据面长连接 | 仅本机 ML-DSA-65 节点私钥（`node.key`，32 字节 seed，0600），**零公网域名私钥** |
 
 ### 1.3 四条典型端到端链路
 
@@ -62,7 +62,7 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 1. **浏览器访问内网站点（跨 Relay Egress）**：`laptop` 的 `ingress` 嗅探 TLS ClientHello 得到 SNI `course.ucas.edu.cn`，查分流表得知需交下一跳（不知道出口是谁），签名 `Open` 发给 `relay-1`。`relay-1` 验签并调用 `agentserver` 的 gRPC `Lookup`（带 TTL 缓存），拿到目标出口 `dorm` 及所在中继 `target_relay = relay-2`。`relay-1` 经 `SESSION_RELAY_PEER` 一跳转给 `relay-2`，再送达 `dorm`。`dorm` 独立验签、校策略、复核 SNI 一致后在校园网内拨号。TLS 在浏览器与目标站点间端到端加密。
 2. **访问 Workspace HTTP 服务（公网或成员经 `agentedge`）**：
    - **公网浏览器**访问 `https://nas.home.agentsrv.example.com`：经网关负载均衡进入任意 `agentedge` 副本，按 SNI 用内存中的 `*.home.agentsrv.example.com` 通配证书终结 TLS；`agentedge` 调 `Lookup` 确认服务允许 `public`（`*`）并取得 `target = homepc`、`target_relay = relay-2`，经单向 `SESSION_EDGE` 会话将 HTTP/1.1 反向代理经 `relay-2` 送到 `homepc`，`homepc` 再反代到 `127.0.0.1:8080`。
-   - **成员 `laptop`** 经 `agentd` 访问同一域名：`laptop` 把流交给 `relay-1`，`relay-1` 将经 Noise 认证的成员身份通过受信任通道转交任意 `agentedge` 副本，`agentedge` 鉴权并注入 `X-Agentd-Peer` / `X-Agentd-Peer-Key` 后经 `SESSION_EDGE` → `relay-2` → `homepc` 交付。
+   - **成员 `laptop`** 经 `agentd` 访问同一域名：`laptop` 把流交给 `relay-1`，`relay-1` 通过后量子 TLS 1.3（`X25519MLKEM768` + `ML-DSA-65` SPIFFE 双向 mTLS）通道将权威成员身份转交任意 `agentedge` 副本（兼容 ClusterIP 负载均衡），`agentedge` 鉴权并注入 `X-Agentd-Peer` / `X-Agentd-Peer-Key` 后经 `SESSION_EDGE` → `relay-2` → `homepc` 交付。
 3. **跨 Relay SSH 登录**：`laptop` 执行 `ssh homepc.home.agentsrv.example.com`（经 `ProxyCommand agentd connect %h %p` 或 TUN Fake-IP），打开 `proto: ssh` 流；`relay-1` 查控制面得知目标在 `relay-2` 且预检通过，经 `SESSION_RELAY_PEER` → `relay-2` → `homepc`，`homepc` 验签并校策略后直通本机 `:22`。
 4. **跨 Relay AI Agent 任务执行**：`laptop` 上的 AI Agent 调用 `submitter` 暴露的 MCP 工具 `office__exec_command`。`laptop` 对整个 Codex `function_call` 与目标 `office` 签名；经 `relay-1` → `relay-2` → `office`，`office` 验签、解析命令 AST、匹配 argv 前缀策略后不经 shell 直接执行，并对 `function_call_output` 签名返回。
 
@@ -80,13 +80,13 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 | --- | --- |
 | **`agentserver`** | 无状态多副本控制面与管理平台，状态持久化在 PostgreSQL：管理域名、DNS/ACME/OIDC 提供方、全局用户、Workspace、成员目录、分组与组密钥、Workspace 密钥、成员证书、路由表、策略、服务注册、ACME 证书、组件租约与审计事件。对外提供 REST/Web 管理面、Join Discovery 与面向内部组件的后量子 gRPC `ControlService`。 |
 | **`agentedge`** | 无状态多副本 HTTP 服务边缘：终结 `*.<ws>` 公网与成员 HTTPS、执行服务策略、经单向 `SESSION_EDGE` 内部会话向目标 Relay 转发 HTTP/1.1。仅在内存持有 Workspace 通配证书，不接收 `agentd` 长连接。 |
-| **`agentrelay`** | 独立有状态节点接入与数据转发中继：维持 `agentd` 节点的 `Noise_IK + yamux` 会话、终结控制流、缓存控制面答案、执行本机与跨 Relay（`SESSION_RELAY_PEER` 一跳）转发、承接 `agentedge` 的 `SESSION_EDGE` 投递、提供 STUN 反射。仅持有自身单域名证书，不持有任何 Workspace 通配私钥。 |
-| **`agentd`** | 运行在用户设备上的守护进程与 CLI。一台设备可运行多个实例，各归属一个 Workspace，拥有独立的实例目录、Ed25519 密钥、配置、socket 与会话。 |
-| **`workspace`** | 租户与信任边界。拥有唯一名称、基础域名（由所选实例域名与名称生成，如 `home.agentsrv.example.com`）以及一对 Ed25519 Workspace 密钥（公钥是成员唯一钉住的信任根）。 |
-| **`node key`（节点密钥）** | 每个 `agentd` 实例本机生成的 Ed25519 静态密钥对（私钥 `node.key` 权限 0600，不离开设备；公钥 base64url 43 字符）。用于签 `Open`、任务与输出，并按标准转换派生 X25519 密钥用于 Noise_IK 握手。 |
+| **`agentrelay`** | 独立有状态节点接入与数据转发中继：维持 `agentd` 节点的后量子加密会话（Hybrid `X25519 + ML-KEM-768` + 双向 `ML-DSA-65` + `yamux`）、终结控制流、缓存控制面答案、执行本机与跨 Relay（`SESSION_RELAY_PEER` 一跳）转发、承接 `agentedge` 的 `SESSION_EDGE` 投递、提供 STUN 反射。仅持有自身单域名证书，不持有任何 Workspace 通配私钥。 |
+| **`agentd`** | 运行在用户设备上的守护进程与 CLI。一台设备可运行多个实例，各归属一个 Workspace，拥有独立的实例目录、`ML-DSA-65` 密钥、配置、socket 与会话。 |
+| **`workspace`** | 租户与信任边界。拥有唯一名称、基础域名（由所选实例域名与名称生成，如 `home.agentsrv.example.com`）以及一对 `ML-DSA-65` Workspace 密钥（公钥是成员唯一钉住的信任根）。 |
+| **`node key`（节点密钥）** | 每个 `agentd` 实例本机生成的 `ML-DSA-65`（FIPS 204）静态密钥对（私钥 32 字节 seed 存在 `node.key` 权限 0600，不离开设备；公钥 1952 字节、base64url 2603 字符）。用于会话双向认证及签发 `Open`、任务与输出，全链路零 Ed25519。 |
 | **`ControlService`（控制面 gRPC）** | `agentrelay` / `agentedge` 与 `agentserver` 之间的内部协议（HTTP/2 + Protobuf），运行在 TLS 1.3 `X25519MLKEM768` 之上，采用 Kubernetes 风格的 `ML-DSA-65` 认证（mTLS 或短期 Bearer）与 `system:relays` / `system:edges` 硬隔离授权。 |
 | **`Lease` 与 `Watch`** | 控制面多副本一致性的两个基础机制：`Lease` 持久化 Relay/Edge 存活及在线 `node_key → relay_name` 位置；`Watch` 基于 PostgreSQL `LISTEN/NOTIFY` 与全局单调递增版本号向组件增量推送证书、失效、名册与控制消息。 |
-| **`RelayCert`（Relay 证书）** | `agentserver` 用某 Workspace 的 Ed25519 私钥为 `(relay, workspace)` 签发的短期证书（含 Relay 公钥、名称、transport URL、STUN 地址、有效期），供成员仅凭钉住的 `workspace.public_key` 认证合法 Relay。 |
+| **`RelayCert`（Relay 证书）** | `agentserver` 用某 Workspace 的 `ML-DSA-65` 私钥为 `(relay, workspace)` 签发的短期证书（含 Relay 公钥、名称、transport URL、STUN 地址、有效期），供成员仅凭钉住的 `workspace.public_key` 认证合法 Relay。 |
 | **`MembershipCert`（成员证书）** | 由组密钥或 Workspace 密钥签发给成员的短期证书 `{成员公钥, 签发者公钥, workspace, role_caps, 有效期}`。成员开流时随 `StreamOpen.certs` 出示，接收方据此把组/Workspace 公钥纳入请求方身份集合，无需分发额外 CA 文件。 |
 | **`route table`（路由表）** | 存于 `agentserver` 的 Workspace 级路由规则 `(源, 协议, 域名模式) → 目的节点 / direct / reject`。仅在控制面评估，不直接下发给消费侧。 |
 | **`ingress routes`（分流表）** | `agentserver` 按节点从路由表渲染给 `ingress` 的投影 `(协议, 域名模式) → via / direct / reject`（默认不含目的节点），使 `ingress` 无需知晓出口即可完成分流。 |
@@ -102,14 +102,14 @@ agentd 不是三层组网工具（不分配虚拟网段、不路由任意 IP/CID
 
 | 形式 | 示例 | 性质 |
 | --- | --- | --- |
-| **密钥形式** | `agentd://0rWkXpu4m9k6cQ1yHdM2bHcV6cnM-dEfqJkT2a8RnXs` | 身份主键。authority 为节点 Ed25519 公钥的无填充 base64url 编码（恰好 43 字符），无 `.`、无 path；跨 Workspace 全局唯一、不可伪造。 |
+| **密钥形式** | `agentd://<2603字符ML-DSA-65公钥>` | 身份主键。authority 为节点 `ML-DSA-65`（1952 字节）公钥的无填充 base64url 编码（2603 字符），无 `.`、无 path；跨 Workspace 全局唯一、抗量子伪造。 |
 | **名字形式** | `agentd://home.agentsrv.example.com/laptop` | 人类可读别名。authority 为 Workspace 基础域名，path 为实例名；由 `agentserver` 目录映射到当前公钥。 |
 
 规则约定：
 
 - 实例名、Workspace 名与服务名均遵循 RFC 1123 hostname label 规则（小写字母、数字、连字符，不以连字符起止，最长 63 字符；因 MCP 工具名 `<executor>__<tool>` 受客户端 64 字符限制，建议实例名不超过 32 字符）。实例名与服务名在 Workspace 内共用唯一名字空间；`group` 为保留名。
 - 组与 Workspace 同样拥有两种 URI：如 `agentd://home.agentsrv.example.com/group/pc` 与 `agentd://home.agentsrv.example.com/`，其密钥形式均为 `agentd://<公钥>`。
-- 线上协议一律传递 32 字节原始公钥；策略执行严格匹配公钥，从不按名字授权。同 Workspace 内配置与 CLI 可简写短名（如 `laptop`），日志同时打印名字与公钥前 8 位（如 `laptop (0rWkXpu4…)`）。
+- 线上协议一律传递 1952 字节原始 `ML-DSA-65` 公钥；策略执行严格匹配公钥，从不按名字授权。同 Workspace 内配置与 CLI 可简写短名（如 `laptop`），日志打印名字与短指纹前缀。
 - 服务对外按应用协议命名（`https://nas.home.agentsrv.example.com`、`ssh homepc.home.agentsrv.example.com`），不使用 `agentd://`。
 
 ---
@@ -989,7 +989,7 @@ docs/                    design.md、protocol.md、OpenAPI 规范与配置参考
 - **Kubernetes Gateway API 暴露模式**：
   - `agentserver` 管理口使用 `HTTPRoute`；控制面 gRPC 优先内网直连或经 `TLSRoute` Passthrough（启用端到端 `ML-DSA-65` mTLS），经 L7 `GRPCRoute` 时切换短期 `ML-DSA-65` Bearer 模式。
   - `agentedge` 作为多副本 Deployment 挂载在通配 `TLSRoute`（`*.*.agent.<domain>`）之后。
-  - 每个 `agentrelay` 作为独立部署单元，挂载在各自精确域名的 `TLSRoute`（`relay-N.<domain>`）之后，持久化各自的 Ed25519 私钥。
+  - 每个 `agentrelay` 作为独立部署单元，挂载在各自精确域名的 `TLSRoute`（`relay-N.<domain>`）之后，持久化各自的 `ML-DSA-65` 私钥种子（32 字节）。
 - **高可用与升级顺序**：`agentserver` 多副本与 `agentedge` 多副本均可直接滚动升级零中断；协议字段只增不改，版本协商取交集。升级顺序为 `agentserver` → `agentedge` / `agentrelay` → `agentd`。
 - **备份与时钟**：`agentserver backup` 导出的 PostgreSQL 数据包含除节点私钥外的全部密封密钥，备份文件必须加密保管；`agentedge` 与 `agentrelay` 无持久业务状态，无需备份（仅需保留 Relay 密钥 Secret）。全网节点与服务端应启用 NTP，启动时校验时钟偏差并告警。
 - **故障自愈**：单个 `agentserver` 或 `agentedge` 副本宕机由负载均衡无感切换；单个 `agentrelay` 宕机时，连在其上的 `agentd` 实例自动从 `Welcome.relays` 切换至池中其他 Relay，控制面租约更新并广播失效即可恢复互通。
@@ -1003,7 +1003,7 @@ docs/                    design.md、protocol.md、OpenAPI 规范与配置参考
 1. **P2P 直连落地**：按 6.8 节落地 `p2p` transport（STUN/探测/QUIC）、按次信令、路由 `reveal_to` 开关与成员证书 `role_caps` 核验。
 2. **边缘 OIDC 人类登录（`user:` / `usergroup:` 主体）**：在 `agentedge` 侧接入 Workspace 级 OIDC 认证，为公网浏览器提供免装 `agentd` 的按人授权访问（类似 Cloudflare Access）。
 3. **控制面域名集合（`kind: set`）**：在 `agentserver` 定义可复用的命名域名集合（如 `set:campus`），渲染给节点时仍展开为字面模式，保持节点侧零目标组复杂度。
-4. **数据面节点身份后量子演进**：在未来协议主版本中评估将 `StreamOpen` 签名与 `agentd://<指纹>` 迁移至 `ML-DSA`（以公钥 SHA-256 摘要作为短标识，控制 `Open` 体积），以及可选的节点间端到端加密。
+4. **短指纹身份标识优化**：当前全链路已完成 `ML-DSA-65` + `X25519/ML-KEM-768` 后量子化；后续可按需支持 `agentd://<sha256短指纹>` 缩写显示与节点间端到端加密。
 5. **多出口故障切换与高级能力**：同一路由目标配置多 `egress` 主备/就近选路；扩展 `executor` 支持更多 Codex 工具（如 `apply_patch`、远端 MCP 工具）及 OS 级沙箱（macOS `sandbox-exec` / Linux namespaces）；多实例同机 TUN 跨域协作。
 
 ---

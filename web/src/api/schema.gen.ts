@@ -1244,7 +1244,7 @@ export interface components {
         RelayTokenStatus: "active" | "used" | "expired" | "revoked" | "deleted";
         /** @description RFC 1123 label，小写，≤ 63 字符 */
         Label: string;
-        /** @description Ed25519 公钥，base64url 无填充，43 字符 */
+        /** @description ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符 */
         PublicKey: string;
         /** @enum {string} */
         Role: "ingress" | "submitter" | "egress" | "service" | "executor";

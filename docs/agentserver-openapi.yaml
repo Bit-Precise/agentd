@@ -13,7 +13,7 @@ info:
       SSH 隧道或自己的反向代理后面；每个请求带 `Authorization: Bearer <admin token>`，令牌来自 `admin_token_env` 指定的环境变量。
     - `agentserver` 是服务端程序，没有管理子命令（只有 `run`、`backup`、`version`，设计文档 9.3）：workspace、relay、令牌、路由表与策略
       都经这里管理。`agentserver backup` 直接读状态库，不经 HTTP。
-    - 所有名字（workspace、节点、组、服务、relay）都是 RFC 1123 label；公钥一律是 base64url 无填充的 43 字符。
+    - 所有名字（workspace、节点、组、服务、relay）都是 RFC 1123 label；公钥一律是 ML-DSA-65 公钥（1952 字节），base64url 无填充的 2603 字符。
     - 写操作都是幂等或带明确冲突语义的；变更立即生效：相关节点收到签名的 Update / PolicyUpdate / Notice，relay 收到 RelayInvalidate。
     - 错误统一返回 `Error`，`code` 与协议状态码同名时含义相同（如 NAME_TAKEN、TOKEN_USED）。
     - 本文档只描述 instance admin surface；普通用户 surface 见 `docs/agentserver-user-openapi.yaml`，两者使用不同的 URL 前缀、凭据和 operation。
@@ -2109,8 +2109,8 @@ components:
       pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
     PublicKey:
       type: string
-      description: Ed25519 公钥，base64url 无填充，43 字符
-      pattern: "^[A-Za-z0-9_-]{43}$"
+      description: ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
+      pattern: "^[A-Za-z0-9_-]{2603}$"
     Role:
       type: string
       enum: [ingress, submitter, egress, service, executor]

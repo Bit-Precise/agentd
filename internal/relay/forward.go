@@ -92,7 +92,7 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 			return
 		}
 		if err := h.tunnelMemberHTTP(st, ns, body.Tcp.GetDomain()); err != nil {
-			h.log.Debug("member http edge tunnel ended", "node", ns.name, "domain", body.Tcp.GetDomain(), "err", err)
+			h.log.Warn("member http edge tunnel ended", "node", ns.name, "domain", body.Tcp.GetDomain(), "err", err)
 			st.Reset()
 			return
 		}

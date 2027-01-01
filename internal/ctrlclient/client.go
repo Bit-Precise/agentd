@@ -13,7 +13,6 @@ package ctrlclient
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -40,7 +39,7 @@ import (
 type Config struct {
 	Kind           pb.ComponentKind // COMPONENT_RELAY | COMPONENT_EDGE
 	Name           string
-	DataKey        ed25519.PrivateKey
+	DataKey        identity.PrivateKey
 	RelayReg       *pb.RelayRegistration
 	EdgeReg        *pb.EdgeRegistration
 	GRPCAddr       string // host:port (or https://host:port)
@@ -63,17 +62,18 @@ type Client struct {
 	OnWatchEvent func(*pb.WatchEvent)
 	OnlineNodes  func() [][]byte
 
-	mu          sync.RWMutex
-	caPEM       []byte
-	conn        *grpc.ClientConn
-	rpc         pb.ControlServiceClient
-	spiffeID    string
-	bearerToken string
-	certExp     time.Time
-	bearerExp   time.Time
-	ready       bool
-	readyCh     chan struct{}
-	lastVersion uint64
+	mu           sync.RWMutex
+	caPEM        []byte
+	workloadCert *tls.Certificate
+	conn         *grpc.ClientConn
+	rpc          pb.ControlServiceClient
+	spiffeID     string
+	bearerToken  string
+	certExp      time.Time
+	bearerExp    time.Time
+	ready        bool
+	readyCh      chan struct{}
+	lastVersion  uint64
 }
 
 // New creates a ControlService client.
@@ -253,12 +253,16 @@ func (c *Client) enroll(ctx context.Context) error {
 	}
 
 	var clientCert *tls.Certificate
-	if c.cfg.AuthMode != "bearer" && len(resp.CertPem) > 0 {
+	var workloadCert *tls.Certificate
+	if len(resp.CertPem) > 0 {
 		pair, err := tls.X509KeyPair(resp.CertPem, keyPEM)
 		if err != nil {
 			return fmt.Errorf("load enrolled ML-DSA-65 cert: %w", err)
 		}
-		clientCert = &pair
+		workloadCert = &pair
+		if c.cfg.AuthMode != "bearer" {
+			clientCert = &pair
+		}
 	}
 	newConn, err := c.dialGRPC(caPEM, clientCert)
 	if err != nil {
@@ -269,6 +273,7 @@ func (c *Client) enroll(ctx context.Context) error {
 	c.mu.Lock()
 	oldConn := c.conn
 	c.caPEM = caPEM
+	c.workloadCert = workloadCert
 	c.conn = newConn
 	c.rpc = newRPC
 	c.spiffeID = resp.SpiffeId
@@ -303,6 +308,17 @@ func (c *Client) SPIFFEID() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.spiffeID
+}
+
+// WorkloadTLS returns the current control-plane ML-DSA-65 CA PEM and enrolled
+// SPIFFE workload mTLS certificate for internal Relay <-> Edge PQ TLS 1.3 links.
+func (c *Client) WorkloadTLS() (caPEM []byte, cert tls.Certificate, ok bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.caPEM) == 0 || c.workloadCert == nil {
+		return nil, tls.Certificate{}, false
+	}
+	return append([]byte(nil), c.caPEM...), *c.workloadCert, true
 }
 
 func (c *Client) authContext(ctx context.Context) (pb.ControlServiceClient, context.Context, error) {

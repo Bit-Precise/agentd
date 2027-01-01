@@ -210,8 +210,8 @@ func (a *Agent) pickRelay(ctx context.Context, cfg *Config, failures map[string]
 	return nil, nil, errors.New("no cached relay certificates available; re-join the workspace")
 }
 
-// dialSession dials a relay and runs the handshake.
-func dialSession(ctx context.Context, key []byte, priv []byte, body *pb.RelayCertBody, kind transport.Kind, opts transport.Options, hello *pb.ClientHello) (*session.Conn, *pb.ServerHello, error) {
+// dialSession dials a relay and runs the post-quantum handshake.
+func dialSession(ctx context.Context, key []byte, priv identity.PrivateKey, body *pb.RelayCertBody, kind transport.Kind, opts transport.Options, hello *pb.ClientHello) (*session.Conn, *pb.ServerHello, error) {
 	u := body.Urls[string(kind)]
 	if u == "" {
 		return nil, nil, fmt.Errorf("relay %s has no %s endpoint", body.Name, kind)
@@ -234,7 +234,7 @@ func dialSession(ctx context.Context, key []byte, priv []byte, body *pb.RelayCer
 }
 
 // openControl opens stream 1 and waits for its Ack.
-func openControl(ctx context.Context, mux *session.Mux, priv []byte, pub, relayKey []byte, workspace string) (*session.Stream, error) {
+func openControl(ctx context.Context, mux *session.Mux, priv identity.PrivateKey, pub, relayKey []byte, workspace string) (*session.Stream, error) {
 	cctx, cancel := context.WithTimeout(ctx, ControlOpenTimeout)
 	defer cancel()
 	st, err := mux.OpenStream(cctx)

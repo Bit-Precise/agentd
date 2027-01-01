@@ -3,7 +3,6 @@ package edge
 import (
 	"container/list"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
@@ -20,6 +19,7 @@ import (
 
 	"agentd/internal/ctrlclient"
 	"agentd/internal/identity"
+	"agentd/internal/pqc"
 	"agentd/internal/session"
 	"agentd/internal/stream"
 	"agentd/internal/tlsutil"
@@ -45,7 +45,7 @@ type peerCtxKey struct{}
 // Server is a stateless agentedge replica (design 4.4).
 type Server struct {
 	Config  *Config
-	Key     ed25519.PrivateKey
+	Key     identity.PrivateKey
 	pub     []byte
 	Client  *ctrlclient.Client
 	log     *slog.Logger
@@ -83,7 +83,7 @@ type poolEntry struct {
 // Options adjust NewServer for tests/sim.
 type Options struct {
 	Logger        *slog.Logger
-	Key           ed25519.PrivateKey
+	Key           identity.PrivateKey
 	ControlCAPEM  []byte
 	ControlDialer func(ctx context.Context, addr string) (net.Conn, error)
 	RelayDialOpts transport.Options
@@ -428,32 +428,34 @@ func (s *Server) handlePublicConn(raw net.Conn, cfg *tls.Config) {
 	}
 }
 
-// handleMemberConn accepts a Noise_IK connection from a trusted agentrelay,
-// reads the verified HttpPeer header, and terminates the member's HTTPS TLS
-// connection with authoritative member identity attached.
+// handleMemberConn accepts a post-quantum TLS 1.3 (X25519MLKEM768) + ML-DSA-65
+// SPIFFE mTLS connection from a trusted agentrelay, reads the verified HttpPeer
+// header, and terminates the member's end-to-end HTTPS TLS connection with
+// authoritative member identity attached.
 func (s *Server) handleMemberConn(raw net.Conn, cfg *tls.Config) {
-	conn, _, err := session.Server(raw, session.ResponderConfig{
-		Local: s.Key,
-		Decide: func(ch *pb.ClientHello, id ed25519.PublicKey) *pb.ServerHello {
-			if ch.SessionKind != pb.SessionKind_SESSION_EDGE {
-				return &pb.ServerHello{Status: pb.Status_BAD_REQUEST, Message: "member endpoint requires SESSION_EDGE"}
-			}
-			s.rmu.RLock()
-			rp, ok := s.relayKeys[string(id)]
-			s.rmu.RUnlock()
-			if !ok {
-				return &pb.ServerHello{Status: pb.Status_NOT_A_MEMBER, Message: "untrusted relay"}
-			}
-			return &pb.ServerHello{Status: pb.Status_OK, Name: rp.Name}
-		},
-	})
+	caPEM, serverCert, ok := s.Client.WorkloadTLS()
+	if !ok {
+		s.log.Warn("member internal conn rejected: edge not enrolled yet")
+		raw.Close()
+		return
+	}
+	mtlsCfg, err := pqc.InternalMTLSServerConfig(caPEM, serverCert, "relay")
 	if err != nil {
+		raw.Close()
+		return
+	}
+	conn := tls.Server(raw, mtlsCfg)
+	hctx, hcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = conn.HandshakeContext(hctx)
+	hcancel()
+	if err != nil {
+		s.log.Warn("member internal PQ mTLS handshake failed", "err", err)
 		raw.Close()
 		return
 	}
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var peer pb.HttpPeer
-	if err := wire.ReadMsg(conn, &peer, 4096); err != nil {
+	if err := wire.ReadMsg(conn, &peer, 16384); err != nil {
 		conn.Close()
 		return
 	}

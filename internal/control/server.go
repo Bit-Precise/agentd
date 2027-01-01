@@ -2,7 +2,6 @@ package control
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -97,7 +96,7 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 		}
 	}()
 
-	var key ed25519.PrivateKey
+	var key identity.PrivateKey
 	if cfg.KeyFile != "" {
 		var created bool
 		if key, created, err = identity.LoadOrCreateKey(cfg.KeyFile); err != nil {

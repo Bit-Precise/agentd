@@ -2,23 +2,23 @@ package wire
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"errors"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/identity"
 	"agentd/internal/wire/pb"
 )
 
-func key(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+func key(t *testing.T) (identity.PublicKey, identity.PrivateKey) {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(nil)
+	priv, err := identity.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pub, priv
+	return identity.Public(priv), priv
 }
 
 func TestLPRoundTripAndLimit(t *testing.T) {
@@ -42,7 +42,8 @@ func TestLPRoundTripAndLimit(t *testing.T) {
 
 func TestOpenSignVerify(t *testing.T) {
 	pub, priv := key(t)
-	body := &pb.OpenBody{Kind: pb.Kind_KIND_TCP, Workspace: "home.example.com", From: pub, To: []byte("relay-key-32-bytes-..........."), IssuedAt: 100, Nonce: bytes.Repeat([]byte{1}, 16), Tcp: &pb.TcpOpen{Proto: pb.Proto_PROTO_TLS, Domain: "a.example", Port: 443}}
+	relayPub, _ := key(t)
+	body := &pb.OpenBody{Kind: pb.Kind_KIND_TCP, Workspace: "home.example.com", From: pub, To: relayPub, IssuedAt: 100, Nonce: bytes.Repeat([]byte{1}, 16), Tcp: &pb.TcpOpen{Proto: pb.Proto_PROTO_TLS, Domain: "a.example", Port: 443}}
 	open, err := SignOpen(priv, body)
 	if err != nil {
 		t.Fatal(err)

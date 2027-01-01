@@ -190,8 +190,8 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 	if !identity.ValidLabel(req.Name) {
 		return nil, status.Errorf(codes.InvalidArgument, "invalid component name %q", req.Name)
 	}
-	if len(req.DataPublicKey) != 32 {
-		return nil, status.Error(codes.InvalidArgument, "data_public_key must be a 32-byte Ed25519 public key")
+	if _, err := identity.ParsePublicKey(req.DataPublicKey); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "data_public_key must be a valid ML-DSA-65 public key: %v", err)
 	}
 
 	// Authenticate via either existing valid workload credential (rotation) or

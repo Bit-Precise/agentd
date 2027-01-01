@@ -3,7 +3,6 @@ package relay
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"agentd/internal/identity"
+	"agentd/internal/pqc"
 	"agentd/internal/session"
 	"agentd/internal/stream"
 	"agentd/internal/transport"
@@ -33,7 +33,7 @@ const ControlOpenTimeout = 10 * time.Second
 //   - tunnels member HTTP service connections to a trusted agentedge
 type Hub struct {
 	name     string
-	key      ed25519.PrivateKey
+	key      identity.PrivateKey
 	pub      []byte
 	backend  *Backend
 	dialOpts transport.Options
@@ -68,7 +68,7 @@ type nodeSession struct {
 }
 
 // NewHub creates a pure-hub Hub.
-func NewHub(name string, key ed25519.PrivateKey, backend *Backend, dialOpts transport.Options, log *slog.Logger) *Hub {
+func NewHub(name string, key identity.PrivateKey, backend *Backend, dialOpts transport.Options, log *slog.Logger) *Hub {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -197,7 +197,7 @@ func (h *Hub) ServeConn(raw net.Conn) {
 	)
 	conn, hello, err := session.Server(raw, session.ResponderConfig{
 		Local: h.key,
-		Decide: func(ch *pb.ClientHello, id ed25519.PublicKey) *pb.ServerHello {
+		Decide: func(ch *pb.ClientHello, id identity.PublicKey) *pb.ServerHello {
 			kind = ch.SessionKind
 			switch ch.SessionKind {
 			case pb.SessionKind_SESSION_NODE:
@@ -244,7 +244,7 @@ func (h *Hub) ServeConn(raw net.Conn) {
 	}
 }
 
-func (h *Hub) decideNode(ch *pb.ClientHello, id ed25519.PublicKey, info **pb.NodeInfo) *pb.ServerHello {
+func (h *Hub) decideNode(ch *pb.ClientHello, id identity.PublicKey, info **pb.NodeInfo) *pb.ServerHello {
 	if !h.stampOK(id, ch.Timestamp) {
 		return &pb.ServerHello{Status: pb.Status_TIMESTAMP_OLD, Message: "handshake timestamp is not newer than the last one; check the clock"}
 	}
@@ -517,12 +517,23 @@ func (h *Hub) getPeerMux(ctx context.Context, targetRelay, fallbackURL string, f
 }
 
 // tunnelMemberHTTP connects a member's HTTP-service TLS stream directly to a
-// trusted agentedge's internal member endpoint, prepending a signed member
-// header over TLS so Edge NEVER trusts spoofable HTTP headers.
+// trusted agentedge's internal member endpoint over post-quantum TLS 1.3
+// (X25519MLKEM768) + ML-DSA-65 SPIFFE mTLS, prepending a verified HttpPeer
+// header. Because authentication uses the control-plane ML-DSA-65 CA and SPIFFE
+// URI SAN (spiffe://<domain>/edge/*), ClusterIP load-balancing across stateless
+// agentedge replicas works seamlessly without per-pod key pinning.
 func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string) error {
 	ep := h.pickEdge()
 	if ep == nil {
 		return fmt.Errorf("no online agentedge available")
+	}
+	caPEM, clientCert, ok := h.backend.Client.WorkloadTLS()
+	if !ok {
+		return fmt.Errorf("relay has no enrolled ML-DSA-65 workload certificate for member edge tunnel")
+	}
+	tlsCfg, err := pqc.InternalMTLSClientConfig(caPEM, clientCert, "edge")
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -530,7 +541,6 @@ func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string)
 	addr = strings.TrimPrefix(addr, "https://")
 	addr = strings.TrimPrefix(addr, "tcp://")
 	var raw net.Conn
-	var err error
 	if h.dialOpts.NetDial != nil {
 		raw, err = h.dialOpts.NetDial(ctx, "tcp", addr)
 	} else {
@@ -542,15 +552,9 @@ func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string)
 	}
 	defer raw.Close()
 
-	// Wrap with Noise_IK (authenticated by Relay <-> Edge Ed25519 keys) so the
-	// member identity header cannot be forged even on untrusted networks.
-	conn, _, err := session.Client(raw, session.InitiatorConfig{
-		Local:  h.key,
-		Remote: ep.PublicKey,
-		Hello:  &pb.ClientHello{SessionKind: pb.SessionKind_SESSION_EDGE, Workspace: ns.ws, ClientVersion: "agentrelay " + Version},
-	})
-	if err != nil {
-		return err
+	conn := tls.Client(raw, tlsCfg)
+	if err := conn.HandshakeContext(ctx); err != nil {
+		return fmt.Errorf("edge internal PQ mTLS handshake: %w", err)
 	}
 	defer conn.Close()
 

@@ -1,11 +1,12 @@
-// Package wire implements the on-the-wire framing and signed envelopes of the
-// agentd protocol (protocol 0, 4, 5.1, 5.7, 7.2): length-prefixed protobuf
-// messages, Ed25519ctx signatures, the replay cache and TAI64N timestamps.
+// Package wire implements the on-the-wire framing and post-quantum signed
+// envelopes of the agentd protocol (protocol 0, 4, 5.1, 5.7, 7.2):
+// length-prefixed protobuf messages, ML-DSA-65 (FIPS 204) context-bound
+// signatures, the replay cache, and TAI64N timestamps.
 package wire
 
 import (
 	"bytes"
-	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -17,19 +18,20 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/identity"
 	"agentd/internal/wire/pb"
 )
 
 // Signature contexts and protocol constants (protocol 0.5).
 const (
-	CtxOpen       = "agentd/open/v1"
-	CtxTaskResult = "agentd/task-result/v1"
-	CtxMembership = "agentd/membership/v1"
-	CtxRelay      = "agentd/relay/v1"
-	CtxControl    = "agentd/control/v1"
+	CtxOpen       = "agentd/open/v2"
+	CtxTaskResult = "agentd/task-result/v2"
+	CtxMembership = "agentd/membership/v2"
+	CtxRelay      = "agentd/relay/v2"
+	CtxControl    = "agentd/control/v2"
 
-	Prologue      = "agentd/1"
-	MinorVersion  = 1
+	Prologue      = "agentd/pq-v2"
+	MinorVersion  = 2
 	OpenMax       = 1 << 20
 	AckMax        = 64 << 10
 	TaskResultMax = 2 << 20
@@ -108,21 +110,25 @@ func ReadMsg(r io.Reader, m proto.Message, max int) error {
 	return nil
 }
 
-// Sign returns the Ed25519ctx signature of body under ctx.
-func Sign(priv ed25519.PrivateKey, ctx string, body []byte) []byte {
-	sig, err := priv.Sign(nil, body, &ed25519.Options{Context: ctx})
+// Sign returns the ML-DSA-65 signature of body under domain separation ctx.
+func Sign(priv identity.PrivateKey, ctx string, body []byte) []byte {
+	sig, err := priv.Sign(nil, body, &mldsa.Options{Context: ctx})
 	if err != nil {
-		panic(err) // only fails for malformed options
+		panic(err) // only fails for malformed context (>255 bytes)
 	}
 	return sig
 }
 
-// Verify checks an Ed25519ctx signature.
+// Verify checks an ML-DSA-65 signature under domain separation ctx.
 func Verify(pub []byte, ctx string, body, sig []byte) bool {
-	if len(pub) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+	if len(pub) != identity.PublicKeySize || len(sig) != identity.SignatureSize {
 		return false
 	}
-	return ed25519.VerifyWithOptions(ed25519.PublicKey(pub), body, sig, &ed25519.Options{Context: ctx}) == nil
+	pk, err := identity.ParsePublicKey(pub)
+	if err != nil {
+		return false
+	}
+	return mldsa.Verify(pk, body, sig, &mldsa.Options{Context: ctx}) == nil
 }
 
 // WithinWindow reports whether unix-seconds ts is within ±OpenTimeWindow of now.
@@ -135,7 +141,7 @@ func WithinWindow(ts uint64, now time.Time) bool {
 }
 
 // SignOpen marshals and signs an OpenBody. KIND_CONTROL opens are unsigned.
-func SignOpen(priv ed25519.PrivateKey, body *pb.OpenBody) (*pb.Open, error) {
+func SignOpen(priv identity.PrivateKey, body *pb.OpenBody) (*pb.Open, error) {
 	b, err := proto.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -148,7 +154,7 @@ func SignOpen(priv ed25519.PrivateKey, body *pb.OpenBody) (*pb.Open, error) {
 }
 
 // DecodeOpen decodes the body and, except for KIND_CONTROL, verifies the
-// signature over the received bytes with body.from.
+// ML-DSA-65 signature over the received bytes with body.from.
 func DecodeOpen(o *pb.Open) (*pb.OpenBody, error) {
 	if o == nil {
 		return nil, Errorf(pb.Status_BAD_REQUEST, "missing open")
@@ -167,7 +173,7 @@ func DecodeOpen(o *pb.Open) (*pb.OpenBody, error) {
 }
 
 // SignControl wraps msg for recipient and signs it with the workspace key.
-func SignControl(wsPriv ed25519.PrivateKey, recipient []byte, msg *pb.ControlMessage, now time.Time) (*pb.Signed, error) {
+func SignControl(wsPriv identity.PrivateKey, recipient []byte, msg *pb.ControlMessage, now time.Time) (*pb.Signed, error) {
 	b, err := proto.Marshal(&pb.SignedBody{Recipient: recipient, IssuedAt: uint64(now.Unix()), Msg: msg})
 	if err != nil {
 		return nil, err
@@ -198,10 +204,10 @@ func OpenSigned(wsPub, self []byte, s *pb.Signed, now time.Time) (*pb.ControlMes
 }
 
 // IssueMembership signs a membership certificate for member.
-func IssueMembership(issuerPriv ed25519.PrivateKey, member []byte, workspace, name string, now time.Time, ttl time.Duration) (*pb.MembershipCert, error) {
+func IssueMembership(issuerPriv identity.PrivateKey, member []byte, workspace, name string, now time.Time, ttl time.Duration) (*pb.MembershipCert, error) {
 	body := &pb.MembershipCertBody{
 		Member:    member,
-		Issuer:    issuerPriv.Public().(ed25519.PublicKey),
+		Issuer:    identity.Public(issuerPriv),
 		Workspace: workspace,
 		IssuedAt:  uint64(now.Unix()),
 		ExpiresAt: uint64(now.Add(ttl).Unix()),
@@ -252,7 +258,7 @@ func VerifyMembership(c *pb.MembershipCert, member []byte, workspace string, now
 }
 
 // IssueRelayCert signs a relay certificate with the workspace key.
-func IssueRelayCert(wsPriv ed25519.PrivateKey, body *pb.RelayCertBody) (*pb.RelayCert, error) {
+func IssueRelayCert(wsPriv identity.PrivateKey, body *pb.RelayCertBody) (*pb.RelayCert, error) {
 	b, err := proto.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -284,14 +290,14 @@ func VerifyRelayCert(wsPub []byte, c *pb.RelayCert, workspace string, now time.T
 	if int64(body.ExpiresAt) <= now.Unix() {
 		return nil, errors.New("relay certificate expired")
 	}
-	if len(body.Identity) != ed25519.PublicKeySize {
-		return nil, errors.New("relay certificate has no identity")
+	if len(body.Identity) != identity.PublicKeySize {
+		return nil, errors.New("relay certificate has invalid identity")
 	}
 	return body, nil
 }
 
 // SignTaskResult signs a task result with the executor key.
-func SignTaskResult(priv ed25519.PrivateKey, body *pb.TaskResultBody) (*pb.TaskResult, error) {
+func SignTaskResult(priv identity.PrivateKey, body *pb.TaskResultBody) (*pb.TaskResult, error) {
 	b, err := proto.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -382,7 +388,7 @@ func TAI64N(t time.Time) []byte {
 	return b
 }
 
-// RandomID returns a random 10-byte identifier in base32-like lowercase hex.
+// RandomID returns a random 10-byte identifier in lowercase hex.
 func RandomID() string {
 	var b [10]byte
 	_, _ = rand.Read(b[:])

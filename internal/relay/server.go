@@ -2,7 +2,6 @@ package relay
 
 import (
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -32,7 +31,7 @@ import (
 // Workspace HTTP wildcard TLS termination lives exclusively in agentedge.
 type Server struct {
 	Config  *Config
-	Key     ed25519.PrivateKey
+	Key     identity.PrivateKey
 	Backend *Backend
 	Hub     *Hub
 	TLS     *tlsutil.Source
@@ -49,8 +48,8 @@ type Server struct {
 // Options adjust NewServer for embedding (tests, sim).
 type Options struct {
 	Logger        *slog.Logger
-	Key           ed25519.PrivateKey // instead of key_file
-	ControlCAPEM  []byte             // ML-DSA-65 control CA PEM (overrides ca_file)
+	Key           identity.PrivateKey // instead of key_file
+	ControlCAPEM  []byte              // ML-DSA-65 control CA PEM (overrides ca_file)
 	ControlDialer func(ctx context.Context, addr string) (net.Conn, error)
 	PeerDialOpts  transport.Options // used for SESSION_RELAY_PEER & Relay->Edge dials
 }

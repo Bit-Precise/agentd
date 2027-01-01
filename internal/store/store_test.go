@@ -65,7 +65,7 @@ func TestMigrationsAreIdempotentAndServerKeyPersists(t *testing.T) {
 	}
 	defer s2.Close()
 	k2, _ := s2.ServerKey(ctx)
-	if !bytes.Equal(k1, k2) {
+	if !k1.Equal(k2) {
 		t.Fatal("server key changed across restarts")
 	}
 	if _, err := store.Open(ctx, url, []byte("ffffffffffffffffffffffffffffffff")); err == nil {
@@ -82,7 +82,7 @@ func TestMigrationsAreIdempotentAndServerKeyPersists(t *testing.T) {
 func TestWorkspaceRoundTripKeepsKeyEncrypted(t *testing.T) {
 	s := open(t)
 	ws := seed(t, s)
-	if ws.BaseDomain != "home.example.com" || len(ws.PrivateKey) != 64 || !bytes.Equal(ws.PublicKey, identity.Public(ws.PrivateKey)) {
+	if ws.BaseDomain != "home.example.com" || len(ws.PrivateKey.Bytes()) != identity.SeedSize || !bytes.Equal(ws.PublicKey, identity.Public(ws.PrivateKey)) {
 		t.Fatalf("workspace: %+v", ws)
 	}
 	byDomain, err := s.GetWorkspaceByDomain(context.Background(), "home.example.com")
@@ -234,7 +234,7 @@ func TestGroupsAndMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 	groups, err := s.ListGroups(ctx, "home")
-	if err != nil || len(groups) != 1 || len(groups[0].Members) != 1 || !bytes.Equal(groups[0].PrivateKey, gk) {
+	if err != nil || len(groups) != 1 || len(groups[0].Members) != 1 || !groups[0].PrivateKey.Equal(gk) {
 		t.Fatalf("groups: %+v %v", groups, err)
 	}
 	names, _ := s.GroupsOfNode(ctx, "home", "laptop")

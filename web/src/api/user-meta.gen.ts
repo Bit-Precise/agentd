@@ -57,7 +57,7 @@ export const userMeta: Meta = {
             "public_key": {
               "type": "string",
               "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "status": {
@@ -151,7 +151,7 @@ export const userMeta: Meta = {
           "public_key": {
             "type": "string",
             "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -413,8 +413,8 @@ export const userMeta: Meta = {
             },
             "public_key": {
               "type": "string",
-              "description": "Ed25519 公钥，base64url 无填充，43 字符",
-              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
               "$name": "PublicKey"
             },
             "role_caps": {
@@ -1764,7 +1764,7 @@ export const userMeta: Meta = {
           "public_key": {
             "type": "string",
             "description": "workspace 公钥，成员唯一钉住的信任根；加入链接的 `key`",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "status": {
@@ -1913,8 +1913,8 @@ export const userMeta: Meta = {
           },
           "public_key": {
             "type": "string",
-            "description": "Ed25519 公钥，base64url 无填充，43 字符",
-            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
             "$name": "PublicKey"
           },
           "role_caps": {

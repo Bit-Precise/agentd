@@ -268,7 +268,7 @@ func (ca *CA) SignWorkloadCSR(csrDER []byte, kind, name string, ttl time.Duratio
 		NotBefore:    now,
 		NotAfter:     expiresAt,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, pub, ca.Key)
 	if err != nil {
@@ -423,6 +423,92 @@ func ClientTLSConfig(caPEM []byte, serverName string, clientCert *tls.Certificat
 		cfg.Certificates = []tls.Certificate{*clientCert}
 	}
 	return cfg, nil
+}
+
+// InternalMTLSServerConfig returns a TLS 1.3 post-quantum (X25519MLKEM768)
+// server TLS config that authenticates connecting peers by the control CA and
+// requires their SPIFFE URI SAN to match expectedKind ("relay" or "edge").
+func InternalMTLSServerConfig(caPEM []byte, serverCert tls.Certificate, expectedKind string) (*tls.Config, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("invalid control CA PEM")
+	}
+	return &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024},
+		Certificates:     []tls.Certificate{serverCert},
+		ClientCAs:        pool,
+		ClientAuth:       tls.RequireAndVerifyClientCert,
+		VerifyPeerCertificate: func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
+			if len(verifiedChains) == 0 || len(verifiedChains[0]) == 0 {
+				return errors.New("missing verified peer certificate")
+			}
+			leaf := verifiedChains[0][0]
+			if len(leaf.URIs) != 1 {
+				return errors.New("peer certificate must have exactly one SPIFFE URI SAN")
+			}
+			p, err := ParseSPIFFEID(leaf.URIs[0].String())
+			if err != nil {
+				return err
+			}
+			if expectedKind != "" && p.Kind != expectedKind {
+				return fmt.Errorf("unexpected peer workload kind %q (want %q)", p.Kind, expectedKind)
+			}
+			return nil
+		},
+	}, nil
+}
+
+// InternalMTLSClientConfig returns a TLS 1.3 post-quantum (X25519MLKEM768)
+// client TLS config that verifies the peer against the control CA and requires
+// its SPIFFE URI SAN to match expectedKind ("edge" or "relay"), enabling
+// stateless ClusterIP load-balancing across replicas without hostname/key pinning.
+func InternalMTLSClientConfig(caPEM []byte, clientCert tls.Certificate, expectedKind string) (*tls.Config, error) {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("invalid control CA PEM")
+	}
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024},
+		Certificates:       []tls.Certificate{clientCert},
+		InsecureSkipVerify: true, // verified explicitly via control CA + SPIFFE URI SAN below
+		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("missing peer certificate")
+			}
+			certs := make([]*x509.Certificate, len(rawCerts))
+			for i, raw := range rawCerts {
+				c, err := x509.ParseCertificate(raw)
+				if err != nil {
+					return err
+				}
+				certs[i] = c
+			}
+			inter := x509.NewCertPool()
+			for _, c := range certs[1:] {
+				inter.AddCert(c)
+			}
+			if _, err := certs[0].Verify(x509.VerifyOptions{
+				Roots:         pool,
+				Intermediates: inter,
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}); err != nil {
+				return fmt.Errorf("peer cert verify: %w", err)
+			}
+			if len(certs[0].URIs) != 1 {
+				return errors.New("peer cert must contain exactly one SPIFFE URI SAN")
+			}
+			p, err := ParseSPIFFEID(certs[0].URIs[0].String())
+			if err != nil {
+				return err
+			}
+			if expectedKind != "" && p.Kind != expectedKind {
+				return fmt.Errorf("unexpected peer workload kind %q (want %q)", p.Kind, expectedKind)
+			}
+			return nil
+		},
+	}, nil
 }
 
 func randSerial() (*big.Int, error) {

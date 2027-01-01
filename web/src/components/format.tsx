@@ -2,7 +2,7 @@
 import type { Schema } from "../api/meta";
 import { Badge } from "./ui/badge";
 
-const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+const KEY_RE = /^[A-Za-z0-9_-]{2603}$/;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
 export function copy(text: string) {

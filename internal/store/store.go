@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"embed"
@@ -202,17 +201,17 @@ func (b keybox) open(sealed []byte) ([]byte, error) {
 	}
 }
 
-func (b keybox) sealKey(priv ed25519.PrivateKey) []byte { return b.seal(priv.Seed()) }
+func (b keybox) sealKey(priv identity.PrivateKey) []byte { return b.seal(priv.Bytes()) }
 
-func (b keybox) openKey(sealed []byte) (ed25519.PrivateKey, error) {
+func (b keybox) openKey(sealed []byte) (identity.PrivateKey, error) {
 	seed, err := b.open(sealed)
 	if err != nil {
 		return nil, err
 	}
-	if len(seed) != ed25519.SeedSize {
+	if len(seed) != identity.SeedSize {
 		return nil, errors.New("stored key has wrong length")
 	}
-	return ed25519.NewKeyFromSeed(seed), nil
+	return identity.NewKeyFromSeed(seed)
 }
 
 // Seal encrypts plain with the store's state key (AES-256-GCM), or wraps it
@@ -222,8 +221,8 @@ func (s *Store) Seal(plain []byte) []byte { return s.box.seal(plain) }
 // Open decrypts a value previously produced by Seal.
 func (s *Store) Open(sealed []byte) ([]byte, error) { return s.box.open(sealed) }
 
-// ServerKey returns agentserver's own key, creating it on first use.
-func (s *Store) ServerKey(ctx context.Context) (ed25519.PrivateKey, error) {
+// ServerKey returns agentserver's own ML-DSA-65 key, creating it on first use.
+func (s *Store) ServerKey(ctx context.Context) (identity.PrivateKey, error) {
 	var sealed []byte
 	err := s.pool.QueryRow(ctx, `SELECT private_key FROM server_state WHERE id=1`).Scan(&sealed)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -243,7 +242,7 @@ func (s *Store) ServerKey(ctx context.Context) (ed25519.PrivateKey, error) {
 }
 
 // SetServerKey stores a configured server key (key_file), replacing any.
-func (s *Store) SetServerKey(ctx context.Context, priv ed25519.PrivateKey) error {
+func (s *Store) SetServerKey(ctx context.Context, priv identity.PrivateKey) error {
 	_, err := s.pool.Exec(ctx, `INSERT INTO server_state(id, private_key) VALUES (1,$1) ON CONFLICT (id) DO UPDATE SET private_key=EXCLUDED.private_key`, s.box.sealKey(priv))
 	return err
 }
