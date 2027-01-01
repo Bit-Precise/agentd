@@ -301,6 +301,6 @@ stateDiagram-v2
 | **P0-1** | **PG Advisory Lock 后台单活调度器**（ACME 签发互斥 + 过期 `edges` / `oidc_states` / `control_events` 自动 GC） | Chronos + 并发防重 | `internal/control/`, `internal/store/` |
 | **P0-2** | **Relay `draining` 排空与 `agentserver` `frozen` 容灾冻结态** | `DISASTER` 冻结态 + BFC 切换 | `internal/control/`, `docs/agentserver-openapi.yaml` |
 | **P0-3** | **`executor` 操作分类（`read / pre_check / write / post_check`）与任务取消原语** | 全封装三阶段流程 | `proto/agentd/v1/wire.proto`, `internal/task/`, `internal/policy/` |
-| **P1-1** | **`audit_events` 分区与归档策略 + 数据保留期配置** | RDS/Bytedoc/离线分级存储 | `internal/store/migrations/`, `internal/control/config.go` |
+| **P1-1** | **`audit_events` 分区与归档策略 + 数据保留期配置** | RDS/Bytedoc/离线分级存储 | `internal/store/schema.sql`, `internal/control/config.go` |
 | **P1-2** | **多租户限流与配额（流数 / Lookup QPS / ACME 频次）** | 多租户资源隔离 | `internal/relay/`, `internal/control/` |
 | **P1-3** | **Prometheus 指标与 OpenTelemetry Trace 统一埋点** | 生产可观测性 | `cmd/agentserver`, `cmd/agentrelay`, `cmd/agentedge` |

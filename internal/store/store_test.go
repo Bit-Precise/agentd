@@ -46,7 +46,7 @@ func seed(t *testing.T, s *store.Store) store.Workspace {
 	return got
 }
 
-func TestMigrationsAreIdempotentAndServerKeyPersists(t *testing.T) {
+func TestSchemaIsIdempotentAndServerKeyPersists(t *testing.T) {
 	ctx := context.Background()
 	url := pgtest.NewDB(t)
 	box := []byte("0123456789abcdef0123456789abcdef")

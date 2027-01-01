@@ -7,14 +7,10 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"embed"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"sort"
-	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,8 +21,8 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-//go:embed migrations/*.sql
-var migrations embed.FS
+//go:embed schema.sql
+var schemaSQL string
 
 // Errors returned by the store.
 var (
@@ -43,8 +39,8 @@ type Store struct {
 	box  keybox
 }
 
-// Open connects, applies migrations and returns a Store. stateKey (32 bytes)
-// encrypts private keys at rest; nil stores them unencrypted.
+// Open connects, ensures the schema exists, and returns a Store. stateKey
+// (32 bytes) encrypts private keys at rest; nil stores them unencrypted.
 func Open(ctx context.Context, url string, stateKey []byte) (*Store, error) {
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -60,7 +56,7 @@ func Open(ctx context.Context, url string, stateKey []byte) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{pool: pool, box: box}
-	if err := s.migrate(ctx); err != nil {
+	if err := s.ensureSchema(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -73,7 +69,7 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping checks the database connection.
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) ensureSchema(ctx context.Context) error {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -84,44 +80,15 @@ func (s *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(727274)`)
-	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return err
-	}
-	entries, err := fs.ReadDir(migrations, "migrations")
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	for _, e := range entries {
-		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("migration %s: bad name", e.Name())
-		}
-		var exists bool
-		if err := conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version=$1)`, v).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			continue
-		}
-		sql, _ := migrations.ReadFile("migrations/" + e.Name())
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			tx.Rollback(ctx)
-			return fmt.Errorf("migration %s: %w", e.Name(), err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, v); err != nil {
-			tx.Rollback(ctx)
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(ctx, schemaSQL); err != nil {
+		tx.Rollback(ctx)
+		return fmt.Errorf("ensure schema: %w", err)
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func isUnique(err error) bool {
@@ -265,7 +232,7 @@ func (s *Store) SetCA(ctx context.Context, certPEM, keyPEM []byte) error {
 }
 
 // backupTables lists the tables exported by Backup, parents first.
-var backupTables = []string{"schema_migrations", "server_state", "control_ca", "ca", "instance_settings", "users", "user_identities", "relays", "edges", "relay_tokens", "workspaces", "workspace_members", "join_tokens", "nodes",
+var backupTables = []string{"server_state", "control_ca", "ca", "instance_settings", "users", "user_identities", "relays", "edges", "relay_tokens", "workspaces", "workspace_members", "join_tokens", "nodes",
 	"groups", "group_members", "routes", "policies", "services", "certs", "revocations", "acme_accounts", "autocert_cache", "audit_events", "async_jobs"}
 
 // Backup writes every table as JSON lines {"table":…,"row":…}. Private keys
