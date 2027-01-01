@@ -51,10 +51,6 @@ func (a *Admin) userHandler(adminToken string, oidc *OIDCAuth) http.Handler {
 	)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/v1/admin/") || strings.HasPrefix(r.URL.Path, "/api/v1/join/") {
-			http.NotFound(w, r)
-			return
-		}
 		p, ok := a.authenticateUser(r, adminToken, oidc)
 		if !ok {
 			writeJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "user bearer required")

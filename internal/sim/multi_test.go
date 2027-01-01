@@ -27,6 +27,7 @@ import (
 	"agentd/internal/relay"
 	"agentd/internal/store"
 	"agentd/internal/transport"
+	"agentd/internal/userapi"
 	"agentd/internal/wire/pb"
 )
 
@@ -249,6 +250,13 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 	if err != nil || wresp.JSON201 == nil {
 		t.Fatalf("create workspace on replica 1: %v %s", err, wresp.Body)
 	}
+	if m, err := admin1.UpsertWorkspaceMemberWithResponse(ctx, "home", adminapi.WorkspaceMemberWrite{Subject: ownerSub, Role: adminapi.Owner}); err != nil || m.JSON200 == nil {
+		t.Fatalf("grant workspace owner on replica 1: %v %s", err, m.Body)
+	}
+	ws1, _ := userapi.NewClientWithResponses("http://"+srv1.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+ownerSub)
+		return nil
+	}))
 	base := wresp.JSON201.BaseDomain
 
 	// Verify K8s-style hard RBAC isolation on ControlService gRPC.
@@ -290,7 +298,7 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 	admin1URL := "http://" + srv1.AdminAddr().String()
 	t.Run("join_candidates_discovery_non_consuming", func(t *testing.T) {
 		name := "probe-auto"
-		tk, err := admin1.CreateTokenWithResponse(ctx, "home", adminapi.TokenCreate{Name: &name})
+		tk, err := ws1.CreateMyTokenWithResponse(ctx, "home", userapi.CreateMyTokenJSONRequestBody{Name: &name})
 		if err != nil || tk.JSON201 == nil || tk.JSON201.JoinToken == "" {
 			t.Fatalf("create token: %v %s", err, tk.Body)
 		}
@@ -325,7 +333,7 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 	// so the cross-relay forwarding tests deterministically exercise two relays.
 	joinOn := func(name, relayURL, roles string) *node {
 		t.Helper()
-		tk, err := admin1.CreateTokenWithResponse(ctx, "home", adminapi.TokenCreate{Name: &name})
+		tk, err := ws1.CreateMyTokenWithResponse(ctx, "home", userapi.CreateMyTokenJSONRequestBody{Name: &name})
 		if err != nil || tk.JSON201 == nil {
 			t.Fatalf("token %s: %v", name, err)
 		}
@@ -413,7 +421,7 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 `, appPort, appPort, key(laptop)))
 
 	protoTLS := []adminapi.Proto{"tls"}
-	if r, err := admin1.AddRouteWithResponse(ctx, "home", adminapi.RouteWrite{
+	if r, err := ws1.AddMyRouteWithResponse(ctx, "home", adminapi.RouteWrite{
 		From: "workspace", Proto: &protoTLS, Domains: []adminapi.Match{{Kind: "suffix", Value: "campus.test"}}, To: "dorm",
 	}); err != nil || r.StatusCode() != 201 {
 		t.Fatalf("add route: %v %s", err, r.Body)

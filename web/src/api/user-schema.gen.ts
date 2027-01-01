@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * 列出当前用户的 workspace
-         * @description 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。
+         * @description 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。
          */
         get: operations["listMyWorkspaces"];
         put?: never;
@@ -87,6 +87,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspaceId}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** 列出未使用的加入令牌 */
+        get: operations["listMyTokens"];
+        put?: never;
+        /**
+         * 签发一次性加入令牌
+         * @description 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+         *     先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+         */
+        post: operations["createMyToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                tokenId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 作废未使用的令牌 */
+        delete: operations["revokeMyToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{workspaceId}/nodes": {
         parameters: {
             query?: never;
@@ -107,6 +153,99 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/workspaces/{workspaceId}/nodes/{nodeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        /** 查看节点详情 */
+        get: operations["getMyWorkspaceNode"];
+        put?: never;
+        post?: never;
+        /** 移除节点 */
+        delete: operations["removeMyWorkspaceNode"];
+        options?: never;
+        head?: never;
+        /** 改名或调整节点角色上限 */
+        patch: operations["updateMyWorkspaceNode"];
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        /** 列出组 */
+        get: operations["listMyGroups"];
+        put?: never;
+        /** 创建组 */
+        post: operations["createMyGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/groups/{groupId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+            };
+            cookie?: never;
+        };
+        /** 查看组 */
+        get: operations["getMyGroup"];
+        put?: never;
+        post?: never;
+        /** 删除组 */
+        delete: operations["deleteMyGroup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** 把 node 加入组 */
+        put: operations["addMyGroupNode"];
+        post?: never;
+        /** 把 node 移出组 */
+        delete: operations["removeMyGroupNode"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/workspaces/{workspaceId}/routes": {
         parameters: {
             query?: never;
@@ -121,8 +260,30 @@ export interface paths {
         get: operations["getMyRouteTable"];
         /** 替换 workspace 路由表 */
         put: operations["replaceMyRouteTable"];
-        post?: never;
+        /** 追加一条路由 */
+        post: operations["addMyRoute"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/routes/{routeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                routeId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除一条路由 */
+        delete: operations["deleteMyRoute"];
         options?: never;
         head?: never;
         patch?: never;
@@ -142,8 +303,30 @@ export interface paths {
         get: operations["listMyPolicies"];
         /** 替换 workspace 策略 */
         put: operations["replaceMyPolicies"];
-        post?: never;
+        /** 追加一条策略语句 */
+        post: operations["addMyPolicy"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspaceId}/policies/{policyId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                policyId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除一条策略语句 */
+        delete: operations["deleteMyPolicy"];
         options?: never;
         head?: never;
         patch?: never;
@@ -236,6 +419,31 @@ export interface components {
         /** @enum {string} */
         Role: "ingress" | "submitter" | "egress" | "service" | "executor";
         /** @enum {string} */
+        JoinTokenStatus: "active" | "used" | "expired" | "revoked" | "deleted";
+        Token: {
+            id: components["schemas"]["Uuid"];
+            /** @description 绑定的实例名；为空表示由加入的设备提出 */
+            name?: components["schemas"]["Label"];
+            /** @description 角色上限 */
+            roles: components["schemas"]["Role"][];
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            created_at: string;
+            status: components["schemas"]["JoinTokenStatus"];
+        };
+        TokenCreate: {
+            name?: components["schemas"]["Label"];
+            /** @description 省略表示不限 */
+            roles?: components["schemas"]["Role"][];
+            /** @description Go duration，如 `24h`；默认 24h */
+            ttl?: string;
+        };
+        TokenCreated: components["schemas"]["Token"] & {
+            /** @description 一次性 join token；只返回这一次，agentd 用它向 GET /api/v1/join/candidates 查询 candidates 并现场选择最优 relay 完成加入。 */
+            join_token: string;
+        };
+        /** @enum {string} */
         NodeStatus: "joining" | "active" | "disabled" | "failed" | "removed" | "deleted";
         /** @enum {string} */
         PolicySource: "local" | "server";
@@ -266,6 +474,26 @@ export interface components {
             };
             /** @description 受管角色最近确认应用的 PolicyUpdate 版本 */
             policy_version_applied?: number;
+        };
+        NodePatch: {
+            name?: components["schemas"]["Label"];
+            role_caps?: components["schemas"]["Role"][];
+        };
+        /** @enum {string} */
+        GroupStatus: "active" | "disabled" | "deleted";
+        Group: {
+            id: components["schemas"]["Uuid"];
+            name: components["schemas"]["Label"];
+            /** @description 组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中 */
+            public_key: components["schemas"]["PublicKey"];
+            status: components["schemas"]["GroupStatus"];
+            /** @description `agentd://<base_domain>/group/<name>` */
+            uri?: string;
+            members: components["schemas"]["Label"][];
+        };
+        GroupCreate: {
+            name: components["schemas"]["Label"];
+            members?: components["schemas"]["Label"][];
         };
         /** @enum {string} */
         RouteStatus: "active" | "disabled" | "deleted";
@@ -439,8 +667,8 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description 操作违反资源约束（code CONFLICT） */
-        Conflict: {
+        /** @description 请求不合法（code BAD_REQUEST / BAD_NAME / INVALID_ARGUMENTS） */
+        BadRequest: {
             headers: {
                 [name: string]: unknown;
             };
@@ -448,8 +676,8 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description 请求不合法（code BAD_REQUEST / BAD_NAME / INVALID_ARGUMENTS） */
-        BadRequest: {
+        /** @description 操作违反资源约束（code CONFLICT） */
+        Conflict: {
             headers: {
                 [name: string]: unknown;
             };
@@ -461,6 +689,10 @@ export interface components {
     parameters: {
         /** @description workspace 实体 UUID */
         WorkspaceId: components["schemas"]["Uuid"];
+        /** @description node 实体 UUID */
+        NodeId: components["schemas"]["Uuid"];
+        /** @description group 实体 UUID */
+        GroupId: components["schemas"]["Uuid"];
     };
     requestBodies: never;
     headers: never;
@@ -561,6 +793,7 @@ export interface operations {
                     "application/json": components["schemas"]["WorkspaceMember"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
@@ -590,7 +823,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
-    listMyWorkspaceNodes: {
+    listMyTokens: {
         parameters: {
             query?: never;
             header?: never;
@@ -608,8 +841,326 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/json": components["schemas"]["Token"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TokenCreate"];
+            };
+        };
+        responses: {
+            /** @description 已签发 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    revokeMyToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                tokenId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已作废 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listMyWorkspaceNodes: {
+        parameters: {
+            query?: {
+                /** @description 只列在线或只列离线 */
+                online?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["Node"][];
                 };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getMyWorkspaceNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Node"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeMyWorkspaceNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已移除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateMyWorkspaceNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodePatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Node"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    listMyGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"][];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createMyGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupCreate"];
+            };
+        };
+        responses: {
+            /** @description 已创建 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    getMyGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteMyGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    addMyGroupNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已加入 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeMyGroupNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                /** @description group 实体 UUID */
+                groupId: components["parameters"]["GroupId"];
+                /** @description node 实体 UUID */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已移出 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: components["responses"]["NotFound"];
         };
@@ -667,6 +1218,58 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    addMyRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RouteWrite"];
+            };
+        };
+        responses: {
+            /** @description 已追加 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Route"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteMyRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                routeId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
     listMyPolicies: {
         parameters: {
             query?: never;
@@ -717,6 +1320,58 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    addMyPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PolicyStatementWrite"];
+            };
+        };
+        responses: {
+            /** @description 已追加 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyStatement"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    deleteMyPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description workspace 实体 UUID */
+                workspaceId: components["parameters"]["WorkspaceId"];
+                policyId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             404: components["responses"]["NotFound"];
         };
     };

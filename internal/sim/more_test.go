@@ -36,7 +36,7 @@ func TestServerManagedPolicy(t *testing.T) {
 	laptop := s.join("home", "laptop", fmt.Sprintf("  ingress:\n    enabled: true\n    socks5: { enabled: true, port: %d }\n    fallback: reject\n", socks))
 	s.join("home", "dorm", "  egress:\n    enabled: true\n    policy_source: server\n")
 	proto := []adminapi.Proto{"tls"}
-	s.admin.AddRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "node:laptop", Proto: &proto, Domains: []adminapi.Match{{Kind: "suffix", Value: "corp.test"}}, To: "dorm"})
+	s.ws.AddMyRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "node:laptop", Proto: &proto, Domains: []adminapi.Match{{Kind: "suffix", Value: "corp.test"}}, To: "dorm"})
 	s.eventually("route reaches laptop", func() bool { return len(laptop.a.Routes().Routes) == 1 })
 
 	get := func() error {
@@ -57,11 +57,11 @@ func TestServerManagedPolicy(t *testing.T) {
 	egress, tlsProto := "dorm", adminapi.Proto("tls")
 	domains := []adminapi.Match{{Kind: "suffix", Value: "corp.test"}}
 	allow := []adminapi.PolicyTarget{{Egress: &egress, Proto: &tlsProto, Domains: &domains}}
-	if r, err := s.admin.AddPolicyWithResponse(s.ctx, "home", adminapi.PolicyStatementWrite{Subjects: []string{"node:laptop"}, Allow: &allow}); err != nil || r.StatusCode() != 201 {
+	if r, err := s.ws.AddMyPolicyWithResponse(s.ctx, "home", adminapi.PolicyStatementWrite{Subjects: []string{"node:laptop"}, Allow: &allow}); err != nil || r.StatusCode() != 201 {
 		t.Fatalf("add policy: %v %s", err, r.Body)
 	}
 	s.eventually("dorm applies the rendered policy", func() bool {
-		r, err := s.admin.GetNodeWithResponse(s.ctx, "home", "dorm")
+		r, err := s.ws.GetMyWorkspaceNodeWithResponse(s.ctx, "home", "dorm")
 		// Version 1 is the empty policy dorm got when it came online.
 		return err == nil && r.JSON200 != nil && r.JSON200.PolicyVersionApplied != nil && *r.JSON200.PolicyVersionApplied >= 2
 	})
@@ -75,7 +75,7 @@ func TestRemovedNodeStops(t *testing.T) {
 	s := newStack(t)
 	s.workspace("home")
 	n := s.join("home", "gone", "")
-	if r, err := s.admin.RemoveNodeWithResponse(s.ctx, "home", "gone"); err != nil || r.StatusCode() != 204 {
+	if r, err := s.ws.RemoveMyWorkspaceNodeWithResponse(s.ctx, "home", "gone"); err != nil || r.StatusCode() != 204 {
 		t.Fatalf("remove: %v %s", err, r.Body)
 	}
 	s.eventually("the node learns it was removed", func() bool { return n.a.Status()["removed"] == true })

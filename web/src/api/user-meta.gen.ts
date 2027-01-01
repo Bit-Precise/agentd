@@ -2,7 +2,7 @@
 import type { Meta } from "./meta";
 
 export const userMeta: Meta = {
-  "title": "agentserver user API",
+  "title": "agentserver workspace API",
   "version": "v1",
   "operations": {
     "listMyWorkspaces": {
@@ -11,7 +11,7 @@ export const userMeta: Meta = {
       "path": "/workspaces",
       "tag": "workspaces",
       "summary": "列出当前用户的 workspace",
-      "description": "只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。",
+      "description": "只返回当前 principal 在 `workspace_members` 中有角色的 workspace。",
       "pathParams": [],
       "query": [],
       "bodyRequired": false,
@@ -372,6 +372,205 @@ export const userMeta: Meta = {
       "query": [],
       "bodyRequired": false
     },
+    "listMyTokens": {
+      "id": "listMyTokens",
+      "method": "GET",
+      "path": "/workspaces/{workspaceId}/tokens",
+      "tag": "tokens",
+      "summary": "列出未使用的加入令牌",
+      "description": "",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "roles",
+            "status",
+            "expires_at",
+            "created_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "name": {
+              "type": "string",
+              "description": "绑定的实例名；为空表示由加入的设备提出",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            },
+            "roles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "ingress",
+                  "submitter",
+                  "egress",
+                  "service",
+                  "executor"
+                ],
+                "$name": "Role"
+              },
+              "description": "角色上限"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "used",
+                "expired",
+                "revoked",
+                "deleted"
+              ],
+              "$name": "JoinTokenStatus"
+            }
+          },
+          "$name": "Token"
+        }
+      }
+    },
+    "createMyToken": {
+      "id": "createMyToken",
+      "method": "POST",
+      "path": "/workspaces/{workspaceId}/tokens",
+      "tag": "tokens",
+      "summary": "签发一次性加入令牌",
+      "description": "签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`\n先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。\n",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            },
+            "description": "省略表示不限"
+          },
+          "ttl": {
+            "type": "string",
+            "description": "Go duration，如 `24h`；默认 24h"
+          }
+        },
+        "$name": "TokenCreate"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "绑定的实例名；为空表示由加入的设备提出",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            },
+            "description": "角色上限"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "used",
+              "expired",
+              "revoked",
+              "deleted"
+            ],
+            "$name": "JoinTokenStatus"
+          },
+          "join_token": {
+            "type": "string",
+            "description": "一次性 join token；只返回这一次，agentd 用它向 GET /api/v1/join/candidates 查询 candidates 并现场选择最优 relay 完成加入。"
+          }
+        },
+        "required": [
+          "id",
+          "roles",
+          "status",
+          "expires_at",
+          "created_at",
+          "join_token"
+        ],
+        "$name": "TokenCreated"
+      }
+    },
+    "revokeMyToken": {
+      "id": "revokeMyToken",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/tokens/{tokenId}",
+      "tag": "tokens",
+      "summary": "作废未使用的令牌",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "tokenId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
     "listMyWorkspaceNodes": {
       "id": "listMyWorkspaceNodes",
       "method": "GET",
@@ -382,7 +581,15 @@ export const userMeta: Meta = {
       "pathParams": [
         "workspaceId"
       ],
-      "query": [],
+      "query": [
+        {
+          "name": "online",
+          "description": "只列在线或只列离线",
+          "schema": {
+            "type": "boolean"
+          }
+        }
+      ],
       "bodyRequired": false,
       "response": {
         "type": "array",
@@ -521,6 +728,613 @@ export const userMeta: Meta = {
         }
       }
     },
+    "getMyWorkspaceNode": {
+      "id": "getMyWorkspaceNode",
+      "method": "GET",
+      "path": "/workspaces/{workspaceId}/nodes/{nodeId}",
+      "tag": "nodes",
+      "summary": "查看节点详情",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "nodeId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_key",
+          "role_caps",
+          "status",
+          "online",
+          "joined_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "role_caps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            }
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "joining",
+              "active",
+              "disabled",
+              "failed",
+              "removed",
+              "deleted"
+            ],
+            "$name": "NodeStatus"
+          },
+          "relay_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "当前所连 relay 实体 UUID；离线时为空",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "policy_sources": {
+            "type": "object",
+            "description": "节点随 Advertise 上报的各提供侧角色的策略来源",
+            "properties": {
+              "egress": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              },
+              "service": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              },
+              "executor": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              }
+            }
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "该节点注册的服务名"
+          },
+          "executor": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "policy_version_applied": {
+            "type": "integer",
+            "description": "受管角色最近确认应用的 PolicyUpdate 版本"
+          }
+        },
+        "$name": "Node"
+      }
+    },
+    "updateMyWorkspaceNode": {
+      "id": "updateMyWorkspaceNode",
+      "method": "PATCH",
+      "path": "/workspaces/{workspaceId}/nodes/{nodeId}",
+      "tag": "nodes",
+      "summary": "改名或调整节点角色上限",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "nodeId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "role_caps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            }
+          }
+        },
+        "$name": "NodePatch"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_key",
+          "role_caps",
+          "status",
+          "online",
+          "joined_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "role_caps": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            }
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "joining",
+              "active",
+              "disabled",
+              "failed",
+              "removed",
+              "deleted"
+            ],
+            "$name": "NodeStatus"
+          },
+          "relay_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "当前所连 relay 实体 UUID；离线时为空",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "last_seen": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "policy_sources": {
+            "type": "object",
+            "description": "节点随 Advertise 上报的各提供侧角色的策略来源",
+            "properties": {
+              "egress": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              },
+              "service": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              },
+              "executor": {
+                "type": "string",
+                "enum": [
+                  "local",
+                  "server"
+                ],
+                "$name": "PolicySource"
+              }
+            }
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "该节点注册的服务名"
+          },
+          "executor": {
+            "type": "object",
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "policy_version_applied": {
+            "type": "integer",
+            "description": "受管角色最近确认应用的 PolicyUpdate 版本"
+          }
+        },
+        "$name": "Node"
+      }
+    },
+    "removeMyWorkspaceNode": {
+      "id": "removeMyWorkspaceNode",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/nodes/{nodeId}",
+      "tag": "nodes",
+      "summary": "移除节点",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "nodeId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
+    "listMyGroups": {
+      "id": "listMyGroups",
+      "method": "GET",
+      "path": "/workspaces/{workspaceId}/groups",
+      "tag": "groups",
+      "summary": "列出组",
+      "description": "",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "public_key",
+            "status",
+            "members"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "name": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            },
+            "public_key": {
+              "type": "string",
+              "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
+              "$name": "PublicKey"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "disabled",
+                "deleted"
+              ],
+              "$name": "GroupStatus"
+            },
+            "uri": {
+              "type": "string",
+              "description": "`agentd://<base_domain>/group/<name>`"
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "description": "RFC 1123 label，小写，≤ 63 字符",
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                "$name": "Label"
+              }
+            }
+          },
+          "$name": "Group"
+        }
+      }
+    },
+    "createMyGroup": {
+      "id": "createMyGroup",
+      "method": "POST",
+      "path": "/workspaces/{workspaceId}/groups",
+      "tag": "groups",
+      "summary": "创建组",
+      "description": "",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            }
+          }
+        },
+        "$name": "GroupCreate"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_key",
+          "status",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "deleted"
+            ],
+            "$name": "GroupStatus"
+          },
+          "uri": {
+            "type": "string",
+            "description": "`agentd://<base_domain>/group/<name>`"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            }
+          }
+        },
+        "$name": "Group"
+      }
+    },
+    "getMyGroup": {
+      "id": "getMyGroup",
+      "method": "GET",
+      "path": "/workspaces/{workspaceId}/groups/{groupId}",
+      "tag": "groups",
+      "summary": "查看组",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "groupId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_key",
+          "status",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "deleted"
+            ],
+            "$name": "GroupStatus"
+          },
+          "uri": {
+            "type": "string",
+            "description": "`agentd://<base_domain>/group/<name>`"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            }
+          }
+        },
+        "$name": "Group"
+      }
+    },
+    "deleteMyGroup": {
+      "id": "deleteMyGroup",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/groups/{groupId}",
+      "tag": "groups",
+      "summary": "删除组",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "groupId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
+    "addMyGroupNode": {
+      "id": "addMyGroupNode",
+      "method": "PUT",
+      "path": "/workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}",
+      "tag": "groups",
+      "summary": "把 node 加入组",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "groupId",
+        "nodeId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
+    "removeMyGroupNode": {
+      "id": "removeMyGroupNode",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}",
+      "tag": "groups",
+      "summary": "把 node 移出组",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "groupId",
+        "nodeId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
     "getMyRouteTable": {
       "id": "getMyRouteTable",
       "method": "GET",
@@ -641,6 +1455,164 @@ export const userMeta: Meta = {
           }
         },
         "$name": "RouteTable"
+      }
+    },
+    "addMyRoute": {
+      "id": "addMyRoute",
+      "method": "POST",
+      "path": "/workspaces/{workspaceId}/routes",
+      "tag": "routes",
+      "summary": "追加一条路由",
+      "description": "",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "required": [
+          "from",
+          "domains",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "中央策略与路由表的主语：`node:<name>`、`group:<name>`、`workspace`、`public`，或 `agentd://<公钥>`。\n渲染给节点时换成对应的公钥，`public` 换成 `*`；`user:<邮箱>` 与 `usergroup:<name>` 留给后续的边缘登录。\n",
+            "example": "group:pc",
+            "$name": "Subject"
+          },
+          "proto": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "tls",
+                "ssh"
+              ],
+              "$name": "Proto"
+            }
+          },
+          "domains": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "description": "域名模式；`set` 第一期不做",
+              "required": [
+                "kind",
+                "value"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "domain",
+                    "suffix"
+                  ],
+                  "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                },
+                "value": {
+                  "type": "string",
+                  "description": "小写、无末尾点的域名"
+                }
+              },
+              "example": {
+                "kind": "suffix",
+                "value": "ucas.edu.cn"
+              },
+              "$name": "Match"
+            }
+          },
+          "to": {
+            "type": "string"
+          }
+        },
+        "$name": "RouteWrite"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "from",
+          "proto",
+          "domains",
+          "to",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "deleted"
+            ],
+            "$name": "RouteStatus"
+          },
+          "from": {
+            "type": "string",
+            "description": "源：`node:`、`group:` 或 `workspace`",
+            "example": "group:pc",
+            "$name": "Subject"
+          },
+          "proto": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "tls",
+                "ssh"
+              ],
+              "$name": "Proto"
+            },
+            "description": "空表示 tls 与 ssh 都适用"
+          },
+          "domains": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "description": "域名模式；`set` 第一期不做",
+              "required": [
+                "kind",
+                "value"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "domain",
+                    "suffix"
+                  ],
+                  "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                },
+                "value": {
+                  "type": "string",
+                  "description": "小写、无末尾点的域名"
+                }
+              },
+              "example": {
+                "kind": "suffix",
+                "value": "ucas.edu.cn"
+              },
+              "$name": "Match"
+            }
+          },
+          "to": {
+            "type": "string",
+            "description": "目的：某个 egress 节点名、`direct` 或 `reject`"
+          }
+        },
+        "$name": "Route"
       }
     },
     "replaceMyRouteTable": {
@@ -846,6 +1818,20 @@ export const userMeta: Meta = {
         },
         "$name": "RouteTable"
       }
+    },
+    "deleteMyRoute": {
+      "id": "deleteMyRoute",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/routes/{routeId}",
+      "tag": "routes",
+      "summary": "删除一条路由",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "routeId"
+      ],
+      "query": [],
+      "bodyRequired": false
     },
     "listMyPolicies": {
       "id": "listMyPolicies",
@@ -1138,6 +2124,582 @@ export const userMeta: Meta = {
           "$name": "PolicyStatement",
           "description": "一条中央策略语句：若干主体对若干 target 的 allow 与 deny。渲染时每个主体换成公钥（`public` 换成 `*`），按目的角色拆成 (public_key, action, target) 规则"
         }
+      }
+    },
+    "addMyPolicy": {
+      "id": "addMyPolicy",
+      "method": "POST",
+      "path": "/workspaces/{workspaceId}/policies",
+      "tag": "policies",
+      "summary": "追加一条策略语句",
+      "description": "",
+      "pathParams": [
+        "workspaceId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "description": "一条中央策略语句：若干主体对若干 target 的 allow 与 deny。渲染时每个主体换成公钥（`public` 换成 `*`），按目的角色拆成 (public_key, action, target) 规则",
+        "required": [
+          "subjects"
+        ],
+        "properties": {
+          "subjects": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "description": "中央策略与路由表的主语：`node:<name>`、`group:<name>`、`workspace`、`public`，或 `agentd://<公钥>`。\n渲染给节点时换成对应的公钥，`public` 换成 `*`；`user:<邮箱>` 与 `usergroup:<name>` 留给后续的边缘登录。\n",
+              "example": "group:pc",
+              "$name": "Subject"
+            }
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "一条策略的目标，三种之一：写 `egress`（出口节点名，配 proto / domains / ports），写 `exec`（executor 节点名，配 argv / stdin / shell）， 或写 `service`（服务名）。与设计文档里 YAML 的写法相同。",
+              "properties": {
+                "egress": {
+                  "type": "string",
+                  "description": "出口节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "proto": {
+                  "type": "string",
+                  "enum": [
+                    "tls",
+                    "ssh"
+                  ],
+                  "$name": "Proto",
+                  "description": "egress 的单个协议，默认 tls；两种都要就写两条"
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "域名模式；`set` 第一期不做",
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "domain",
+                          "suffix"
+                        ],
+                        "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "小写、无末尾点的域名"
+                      }
+                    },
+                    "example": {
+                      "kind": "suffix",
+                      "value": "ucas.edu.cn"
+                    },
+                    "$name": "Match"
+                  },
+                  "description": "egress 的域名模式"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "description": "egress 的目的端口；省略时 tls 443、ssh 22"
+                },
+                "exec": {
+                  "type": "string",
+                  "description": "executor 节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "argv 前缀；argv[0] 是裸名或绝对路径，执行路径取自规则"
+                },
+                "stdin": {
+                  "type": "boolean",
+                  "description": "允许 write_stdin"
+                },
+                "shell": {
+                  "type": "boolean",
+                  "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
+                "service": {
+                  "type": "string",
+                  "description": "服务名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                }
+              },
+              "example": {
+                "egress": "dorm",
+                "proto": "tls",
+                "domains": [
+                  {
+                    "kind": "suffix",
+                    "value": "ucas.edu.cn"
+                  }
+                ]
+              },
+              "$name": "PolicyTarget"
+            }
+          },
+          "deny": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "一条策略的目标，三种之一：写 `egress`（出口节点名，配 proto / domains / ports），写 `exec`（executor 节点名，配 argv / stdin / shell）， 或写 `service`（服务名）。与设计文档里 YAML 的写法相同。",
+              "properties": {
+                "egress": {
+                  "type": "string",
+                  "description": "出口节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "proto": {
+                  "type": "string",
+                  "enum": [
+                    "tls",
+                    "ssh"
+                  ],
+                  "$name": "Proto",
+                  "description": "egress 的单个协议，默认 tls；两种都要就写两条"
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "域名模式；`set` 第一期不做",
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "domain",
+                          "suffix"
+                        ],
+                        "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "小写、无末尾点的域名"
+                      }
+                    },
+                    "example": {
+                      "kind": "suffix",
+                      "value": "ucas.edu.cn"
+                    },
+                    "$name": "Match"
+                  },
+                  "description": "egress 的域名模式"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "description": "egress 的目的端口；省略时 tls 443、ssh 22"
+                },
+                "exec": {
+                  "type": "string",
+                  "description": "executor 节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "argv 前缀；argv[0] 是裸名或绝对路径，执行路径取自规则"
+                },
+                "stdin": {
+                  "type": "boolean",
+                  "description": "允许 write_stdin"
+                },
+                "shell": {
+                  "type": "boolean",
+                  "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
+                "service": {
+                  "type": "string",
+                  "description": "服务名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                }
+              },
+              "example": {
+                "egress": "dorm",
+                "proto": "tls",
+                "domains": [
+                  {
+                    "kind": "suffix",
+                    "value": "ucas.edu.cn"
+                  }
+                ]
+              },
+              "$name": "PolicyTarget"
+            }
+          },
+          "comment": {
+            "type": "string"
+          }
+        },
+        "example": {
+          "subjects": [
+            "group:pc"
+          ],
+          "allow": [
+            {
+              "egress": "dorm",
+              "proto": "tls",
+              "domains": [
+                {
+                  "kind": "suffix",
+                  "value": "ucas.edu.cn"
+                }
+              ]
+            },
+            {
+              "exec": "office",
+              "argv": [
+                "lark-cli",
+                "msg"
+              ]
+            },
+            {
+              "service": "nas"
+            }
+          ]
+        },
+        "$name": "PolicyStatementWrite"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "properties": {
+          "subjects": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "description": "中央策略与路由表的主语：`node:<name>`、`group:<name>`、`workspace`、`public`，或 `agentd://<公钥>`。\n渲染给节点时换成对应的公钥，`public` 换成 `*`；`user:<邮箱>` 与 `usergroup:<name>` 留给后续的边缘登录。\n",
+              "example": "group:pc",
+              "$name": "Subject"
+            }
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "一条策略的目标，三种之一：写 `egress`（出口节点名，配 proto / domains / ports），写 `exec`（executor 节点名，配 argv / stdin / shell）， 或写 `service`（服务名）。与设计文档里 YAML 的写法相同。",
+              "properties": {
+                "egress": {
+                  "type": "string",
+                  "description": "出口节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "proto": {
+                  "type": "string",
+                  "enum": [
+                    "tls",
+                    "ssh"
+                  ],
+                  "$name": "Proto",
+                  "description": "egress 的单个协议，默认 tls；两种都要就写两条"
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "域名模式；`set` 第一期不做",
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "domain",
+                          "suffix"
+                        ],
+                        "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "小写、无末尾点的域名"
+                      }
+                    },
+                    "example": {
+                      "kind": "suffix",
+                      "value": "ucas.edu.cn"
+                    },
+                    "$name": "Match"
+                  },
+                  "description": "egress 的域名模式"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "description": "egress 的目的端口；省略时 tls 443、ssh 22"
+                },
+                "exec": {
+                  "type": "string",
+                  "description": "executor 节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "argv 前缀；argv[0] 是裸名或绝对路径，执行路径取自规则"
+                },
+                "stdin": {
+                  "type": "boolean",
+                  "description": "允许 write_stdin"
+                },
+                "shell": {
+                  "type": "boolean",
+                  "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
+                "service": {
+                  "type": "string",
+                  "description": "服务名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                }
+              },
+              "example": {
+                "egress": "dorm",
+                "proto": "tls",
+                "domains": [
+                  {
+                    "kind": "suffix",
+                    "value": "ucas.edu.cn"
+                  }
+                ]
+              },
+              "$name": "PolicyTarget"
+            }
+          },
+          "deny": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "一条策略的目标，三种之一：写 `egress`（出口节点名，配 proto / domains / ports），写 `exec`（executor 节点名，配 argv / stdin / shell）， 或写 `service`（服务名）。与设计文档里 YAML 的写法相同。",
+              "properties": {
+                "egress": {
+                  "type": "string",
+                  "description": "出口节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "proto": {
+                  "type": "string",
+                  "enum": [
+                    "tls",
+                    "ssh"
+                  ],
+                  "$name": "Proto",
+                  "description": "egress 的单个协议，默认 tls；两种都要就写两条"
+                },
+                "domains": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "description": "域名模式；`set` 第一期不做",
+                    "required": [
+                      "kind",
+                      "value"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "domain",
+                          "suffix"
+                        ],
+                        "description": "domain 精确匹配；suffix 匹配本身及所有子域"
+                      },
+                      "value": {
+                        "type": "string",
+                        "description": "小写、无末尾点的域名"
+                      }
+                    },
+                    "example": {
+                      "kind": "suffix",
+                      "value": "ucas.edu.cn"
+                    },
+                    "$name": "Match"
+                  },
+                  "description": "egress 的域名模式"
+                },
+                "ports": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "description": "egress 的目的端口；省略时 tls 443、ssh 22"
+                },
+                "exec": {
+                  "type": "string",
+                  "description": "executor 节点名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                },
+                "argv": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "argv 前缀；argv[0] 是裸名或绝对路径，执行路径取自规则"
+                },
+                "stdin": {
+                  "type": "boolean",
+                  "description": "允许 write_stdin"
+                },
+                "shell": {
+                  "type": "boolean",
+                  "description": "allow 时允许完整 shell；deny 时禁止开 shell"
+                },
+                "read_only": {
+                  "type": "boolean",
+                  "description": "MCP readOnlyHint：声明该规则放行的命令只读、无环境副作用"
+                },
+                "destructive": {
+                  "type": "boolean",
+                  "description": "MCP destructiveHint：声明写命令是否可能执行破坏性修改（仅 read_only=false 时有意义，默认 true）"
+                },
+                "idempotent": {
+                  "type": "boolean",
+                  "description": "MCP idempotentHint：声明同参数重复执行是否幂等（仅 read_only=false 时有意义，默认 false）"
+                },
+                "open_world": {
+                  "type": "boolean",
+                  "description": "MCP openWorldHint：声明命令是否与外部实体交互（默认 true）"
+                },
+                "service": {
+                  "type": "string",
+                  "description": "服务名",
+                  "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+                  "$name": "Label"
+                }
+              },
+              "example": {
+                "egress": "dorm",
+                "proto": "tls",
+                "domains": [
+                  {
+                    "kind": "suffix",
+                    "value": "ucas.edu.cn"
+                  }
+                ]
+              },
+              "$name": "PolicyTarget"
+            }
+          },
+          "comment": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "deleted"
+            ],
+            "$name": "PolicyStatus"
+          }
+        },
+        "required": [
+          "subjects",
+          "id",
+          "status"
+        ],
+        "$name": "PolicyStatement",
+        "description": "一条中央策略语句：若干主体对若干 target 的 allow 与 deny。渲染时每个主体换成公钥（`public` 换成 `*`），按目的角色拆成 (public_key, action, target) 规则"
       }
     },
     "replaceMyPolicies": {
@@ -1722,6 +3284,20 @@ export const userMeta: Meta = {
         }
       }
     },
+    "deleteMyPolicy": {
+      "id": "deleteMyPolicy",
+      "method": "DELETE",
+      "path": "/workspaces/{workspaceId}/policies/{policyId}",
+      "tag": "policies",
+      "summary": "删除一条策略语句",
+      "description": "",
+      "pathParams": [
+        "workspaceId",
+        "policyId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
     "listMyServices": {
       "id": "listMyServices",
       "method": "GET",
@@ -1910,7 +3486,7 @@ export const userMeta: Meta = {
     {
       "key": "members",
       "tag": "members",
-      "title": "workspace Web 用户成员；只有 owner 可改角色",
+      "title": "workspace Web 用户成员（仅 owner 可增删改角色）",
       "scope": "workspace",
       "list": "listMyWorkspaceMembers",
       "item": {
@@ -1977,9 +3553,83 @@ export const userMeta: Meta = {
       "label": "members"
     },
     {
+      "key": "tokens",
+      "tag": "tokens",
+      "title": "一次性节点加入令牌（owner / maintainer 可签发与作废）",
+      "scope": "workspace",
+      "list": "listMyTokens",
+      "item": {
+        "type": "object",
+        "required": [
+          "id",
+          "roles",
+          "status",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "绑定的实例名；为空表示由加入的设备提出",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ingress",
+                "submitter",
+                "egress",
+                "service",
+                "executor"
+              ],
+              "$name": "Role"
+            },
+            "description": "角色上限"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "used",
+              "expired",
+              "revoked",
+              "deleted"
+            ],
+            "$name": "JoinTokenStatus"
+          }
+        },
+        "$name": "Token"
+      },
+      "idField": "id",
+      "idParam": "tokenId",
+      "create": "createMyToken",
+      "remove": "revokeMyToken",
+      "itemActions": [],
+      "collectionActions": [],
+      "label": "tokens"
+    },
+    {
       "key": "nodes",
       "tag": "nodes",
-      "title": "workspace 节点目录",
+      "title": "workspace 节点目录（owner / maintainer 可改名、调角色上限或移除）",
       "scope": "workspace",
       "list": "listMyWorkspaceNodes",
       "item": {
@@ -2116,14 +3766,90 @@ export const userMeta: Meta = {
         "$name": "Node"
       },
       "idField": "id",
+      "idParam": "nodeId",
+      "get": "getMyWorkspaceNode",
+      "update": "updateMyWorkspaceNode",
+      "remove": "removeMyWorkspaceNode",
       "itemActions": [],
       "collectionActions": [],
       "label": "nodes"
     },
     {
+      "key": "groups",
+      "tag": "groups",
+      "title": "节点分组与组密钥（owner / maintainer 可管理）",
+      "scope": "workspace",
+      "list": "listMyGroups",
+      "item": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "public_key",
+          "status",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "组公钥；节点规则里写它，持有该组 membership 证书的 node 即命中",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "disabled",
+              "deleted"
+            ],
+            "$name": "GroupStatus"
+          },
+          "uri": {
+            "type": "string",
+            "description": "`agentd://<base_domain>/group/<name>`"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            }
+          }
+        },
+        "$name": "Group"
+      },
+      "idField": "id",
+      "idParam": "groupId",
+      "create": "createMyGroup",
+      "get": "getMyGroup",
+      "remove": "deleteMyGroup",
+      "itemActions": [
+        "addMyGroupNode",
+        "removeMyGroupNode"
+      ],
+      "collectionActions": [],
+      "label": "groups"
+    },
+    {
       "key": "routes",
       "tag": "routes",
-      "title": "workspace 路由表",
+      "title": "workspace 路由表（owner / maintainer 可编辑）",
       "scope": "workspace",
       "list": "getMyRouteTable",
       "listField": "routes",
@@ -2211,7 +3937,10 @@ export const userMeta: Meta = {
         "$name": "Route"
       },
       "idField": "id",
+      "idParam": "routeId",
+      "create": "addMyRoute",
       "replace": "replaceMyRouteTable",
+      "remove": "deleteMyRoute",
       "itemActions": [],
       "collectionActions": [],
       "label": "routes"
@@ -2219,7 +3948,7 @@ export const userMeta: Meta = {
     {
       "key": "policies",
       "tag": "policies",
-      "title": "workspace 中央策略",
+      "title": "workspace 中央策略（owner / maintainer 可编辑）",
       "scope": "workspace",
       "list": "listMyPolicies",
       "item": {
@@ -2500,7 +4229,10 @@ export const userMeta: Meta = {
         "description": "一条中央策略语句：若干主体对若干 target 的 allow 与 deny。渲染时每个主体换成公钥（`public` 换成 `*`），按目的角色拆成 (public_key, action, target) 规则"
       },
       "idField": "id",
+      "idParam": "policyId",
+      "create": "addMyPolicy",
       "replace": "replaceMyPolicies",
+      "remove": "deleteMyPolicy",
       "itemActions": [],
       "collectionActions": [],
       "label": "policies"
@@ -2508,7 +4240,7 @@ export const userMeta: Meta = {
     {
       "key": "services",
       "tag": "services",
-      "title": "workspace 已注册服务",
+      "title": "workspace 已注册服务（只读）",
       "scope": "workspace",
       "list": "listMyServices",
       "item": {

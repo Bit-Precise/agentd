@@ -36,6 +36,25 @@ func TestGeneratedUserSurface(t *testing.T) {
 	if err != nil || missing.StatusCode() != http.StatusNotFound || missing.JSON404 == nil {
 		t.Fatalf("missing member status: %v %d %s", err, missing.StatusCode(), missing.Body)
 	}
+
+	// Owner can manage tokens, groups, routes, and policies on /api/v1/workspaces/*.
+	tokName := "laptop"
+	tok, err := user.CreateMyTokenWithResponse(ctx, "home", userapi.CreateMyTokenJSONRequestBody{Name: &tokName})
+	if err != nil || tok.JSON201 == nil || tok.JSON201.JoinToken == "" {
+		t.Fatalf("create workspace token: %v %d %s", err, tok.StatusCode(), tok.Body)
+	}
+	grp, err := user.CreateMyGroupWithResponse(ctx, "home", userapi.CreateMyGroupJSONRequestBody{Name: "ops"})
+	if err != nil || grp.JSON201 == nil || grp.JSON201.Name != "ops" {
+		t.Fatalf("create workspace group: %v %d %s", err, grp.StatusCode(), grp.Body)
+	}
+	// Non-member receives 404 (not 403) so resource existence is not leaked.
+	stranger, _ := userapi.NewClientWithResponses("http://"+srv.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer oidc|stranger")
+		return nil
+	}))
+	if resp, err := stranger.ListMyTokensWithResponse(ctx, "home"); err != nil || resp.StatusCode() != http.StatusNotFound {
+		t.Fatalf("stranger list tokens: %v %d %s", err, resp.StatusCode(), resp.Body)
+	}
 }
 
 func TestOIDCInstanceAdminCanEnterWorkspaceMode(t *testing.T) {

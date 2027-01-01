@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -24,17 +25,38 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
+// ListMyWorkspaceNodesParams defines parameters for ListMyWorkspaceNodes.
+type ListMyWorkspaceNodesParams struct {
+	// Online 只列在线或只列离线
+	Online *bool `form:"online,omitempty" json:"online,omitempty"`
+}
+
 // ReplaceMyPoliciesJSONBody defines parameters for ReplaceMyPolicies.
 type ReplaceMyPoliciesJSONBody = []externalRef0.PolicyStatementWrite
+
+// CreateMyGroupJSONRequestBody defines body for CreateMyGroup for application/json ContentType.
+type CreateMyGroupJSONRequestBody = externalRef0.GroupCreate
 
 // UpsertMyWorkspaceMemberJSONRequestBody defines body for UpsertMyWorkspaceMember for application/json ContentType.
 type UpsertMyWorkspaceMemberJSONRequestBody = externalRef0.WorkspaceMemberWrite
 
+// UpdateMyWorkspaceNodeJSONRequestBody defines body for UpdateMyWorkspaceNode for application/json ContentType.
+type UpdateMyWorkspaceNodeJSONRequestBody = externalRef0.NodePatch
+
+// AddMyPolicyJSONRequestBody defines body for AddMyPolicy for application/json ContentType.
+type AddMyPolicyJSONRequestBody = externalRef0.PolicyStatementWrite
+
 // ReplaceMyPoliciesJSONRequestBody defines body for ReplaceMyPolicies for application/json ContentType.
 type ReplaceMyPoliciesJSONRequestBody = ReplaceMyPoliciesJSONBody
 
+// AddMyRouteJSONRequestBody defines body for AddMyRoute for application/json ContentType.
+type AddMyRouteJSONRequestBody = externalRef0.RouteWrite
+
 // ReplaceMyRouteTableJSONRequestBody defines body for ReplaceMyRouteTable for application/json ContentType.
 type ReplaceMyRouteTableJSONRequestBody = externalRef0.RouteTableWrite
+
+// CreateMyTokenJSONRequestBody defines body for CreateMyToken for application/json ContentType.
+type CreateMyTokenJSONRequestBody = externalRef0.TokenCreate
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -112,7 +134,7 @@ type ClientInterface interface {
 
 	// ListMyWorkspaces 列出当前用户的 workspace
 	//
-	// 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。.
+	// 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。.
 	//
 	// Corresponds with GET /workspaces (the `ListMyWorkspaces` operationId).
 	ListMyWorkspaces(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -121,6 +143,45 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /workspaces/{workspaceId} (the `GetMyWorkspace` operationId).
 	GetMyWorkspace(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListMyGroups 列出组
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/groups (the `ListMyGroups` operationId).
+	ListMyGroups(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMyGroupWithBody 创建组
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+	CreateMyGroupWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMyGroup 创建组
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+	CreateMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteMyGroup 删除组
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId} (the `DeleteMyGroup` operationId).
+	DeleteMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetMyGroup 查看组
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/groups/{groupId} (the `GetMyGroup` operationId).
+	GetMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RemoveMyGroupNode 把 node 移出组
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `RemoveMyGroupNode` operationId).
+	RemoveMyGroupNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AddMyGroupNode 把 node 加入组
+	//
+	// Corresponds with PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `AddMyGroupNode` operationId).
+	AddMyGroupNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListMyWorkspaceMembers 查看 workspace 成员
 	//
@@ -149,12 +210,50 @@ type ClientInterface interface {
 	// ListMyWorkspaceNodes 查看 workspace 节点目录
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/nodes (the `ListMyWorkspaceNodes` operationId).
-	ListMyWorkspaceNodes(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ListMyWorkspaceNodes(ctx context.Context, workspaceId externalRef0.WorkspaceId, params *ListMyWorkspaceNodesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RemoveMyWorkspaceNode 移除节点
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/nodes/{nodeId} (the `RemoveMyWorkspaceNode` operationId).
+	RemoveMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetMyWorkspaceNode 查看节点详情
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/nodes/{nodeId} (the `GetMyWorkspaceNode` operationId).
+	GetMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateMyWorkspaceNodeWithBody 改名或调整节点角色上限
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+	UpdateMyWorkspaceNodeWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateMyWorkspaceNode 改名或调整节点角色上限
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+	UpdateMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, body UpdateMyWorkspaceNodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListMyPolicies 查看 workspace 策略
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/policies (the `ListMyPolicies` operationId).
 	ListMyPolicies(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AddMyPolicyWithBody 追加一条策略语句
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+	AddMyPolicyWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AddMyPolicy 追加一条策略语句
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+	AddMyPolicy(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReplaceMyPoliciesWithBody 替换 workspace 策略
 	//
@@ -170,10 +269,29 @@ type ClientInterface interface {
 	// Corresponds with PUT /workspaces/{workspaceId}/policies (the `ReplaceMyPolicies` operationId).
 	ReplaceMyPolicies(ctx context.Context, workspaceId externalRef0.WorkspaceId, body ReplaceMyPoliciesJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteMyPolicy 删除一条策略语句
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/policies/{policyId} (the `DeleteMyPolicy` operationId).
+	DeleteMyPolicy(ctx context.Context, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetMyRouteTable 查看 workspace 路由表
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/routes (the `GetMyRouteTable` operationId).
 	GetMyRouteTable(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AddMyRouteWithBody 追加一条路由
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+	AddMyRouteWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AddMyRoute 追加一条路由
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+	AddMyRoute(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReplaceMyRouteTableWithBody 替换 workspace 路由表
 	//
@@ -189,15 +307,50 @@ type ClientInterface interface {
 	// Corresponds with PUT /workspaces/{workspaceId}/routes (the `ReplaceMyRouteTable` operationId).
 	ReplaceMyRouteTable(ctx context.Context, workspaceId externalRef0.WorkspaceId, body ReplaceMyRouteTableJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteMyRoute 删除一条路由
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/routes/{routeId} (the `DeleteMyRoute` operationId).
+	DeleteMyRoute(ctx context.Context, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListMyServices 查看 workspace 服务
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/services (the `ListMyServices` operationId).
 	ListMyServices(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListMyTokens 列出未使用的加入令牌
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/tokens (the `ListMyTokens` operationId).
+	ListMyTokens(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMyTokenWithBody 签发一次性加入令牌
+	//
+	// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+	// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+	CreateMyTokenWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMyToken 签发一次性加入令牌
+	//
+	// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+	// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+	CreateMyToken(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeMyToken 作废未使用的令牌
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/tokens/{tokenId} (the `RevokeMyToken` operationId).
+	RevokeMyToken(ctx context.Context, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // ListMyWorkspaces 列出当前用户的 workspace
 //
-// 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。.
+// 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。.
 //
 // Corresponds with GET /workspaces (the `ListMyWorkspaces` operationId).
 func (c *Client) ListMyWorkspaces(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -217,6 +370,115 @@ func (c *Client) ListMyWorkspaces(ctx context.Context, reqEditors ...RequestEdit
 // Corresponds with GET /workspaces/{workspaceId} (the `GetMyWorkspace` operationId).
 func (c *Client) GetMyWorkspace(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMyWorkspaceRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListMyGroups 列出组
+//
+// Corresponds with GET /workspaces/{workspaceId}/groups (the `ListMyGroups` operationId).
+func (c *Client) ListMyGroups(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMyGroupsRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMyGroupWithBody 创建组
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+func (c *Client) CreateMyGroupWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMyGroupRequestWithBody(c.Server, workspaceId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMyGroup 创建组
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+func (c *Client) CreateMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMyGroupRequest(c.Server, workspaceId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteMyGroup 删除组
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId} (the `DeleteMyGroup` operationId).
+func (c *Client) DeleteMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteMyGroupRequest(c.Server, workspaceId, groupId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetMyGroup 查看组
+//
+// Corresponds with GET /workspaces/{workspaceId}/groups/{groupId} (the `GetMyGroup` operationId).
+func (c *Client) GetMyGroup(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMyGroupRequest(c.Server, workspaceId, groupId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RemoveMyGroupNode 把 node 移出组
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `RemoveMyGroupNode` operationId).
+func (c *Client) RemoveMyGroupNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveMyGroupNodeRequest(c.Server, workspaceId, groupId, nodeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AddMyGroupNode 把 node 加入组
+//
+// Corresponds with PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `AddMyGroupNode` operationId).
+func (c *Client) AddMyGroupNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAddMyGroupNodeRequest(c.Server, workspaceId, groupId, nodeId)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +556,72 @@ func (c *Client) RemoveMyWorkspaceMember(ctx context.Context, workspaceId extern
 // ListMyWorkspaceNodes 查看 workspace 节点目录
 //
 // Corresponds with GET /workspaces/{workspaceId}/nodes (the `ListMyWorkspaceNodes` operationId).
-func (c *Client) ListMyWorkspaceNodes(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewListMyWorkspaceNodesRequest(c.Server, workspaceId)
+func (c *Client) ListMyWorkspaceNodes(ctx context.Context, workspaceId externalRef0.WorkspaceId, params *ListMyWorkspaceNodesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMyWorkspaceNodesRequest(c.Server, workspaceId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RemoveMyWorkspaceNode 移除节点
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/nodes/{nodeId} (the `RemoveMyWorkspaceNode` operationId).
+func (c *Client) RemoveMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveMyWorkspaceNodeRequest(c.Server, workspaceId, nodeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetMyWorkspaceNode 查看节点详情
+//
+// Corresponds with GET /workspaces/{workspaceId}/nodes/{nodeId} (the `GetMyWorkspaceNode` operationId).
+func (c *Client) GetMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMyWorkspaceNodeRequest(c.Server, workspaceId, nodeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateMyWorkspaceNodeWithBody 改名或调整节点角色上限
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+func (c *Client) UpdateMyWorkspaceNodeWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateMyWorkspaceNodeRequestWithBody(c.Server, workspaceId, nodeId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateMyWorkspaceNode 改名或调整节点角色上限
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+func (c *Client) UpdateMyWorkspaceNode(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, body UpdateMyWorkspaceNodeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateMyWorkspaceNodeRequest(c.Server, workspaceId, nodeId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +637,40 @@ func (c *Client) ListMyWorkspaceNodes(ctx context.Context, workspaceId externalR
 // Corresponds with GET /workspaces/{workspaceId}/policies (the `ListMyPolicies` operationId).
 func (c *Client) ListMyPolicies(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListMyPoliciesRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AddMyPolicyWithBody 追加一条策略语句
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+func (c *Client) AddMyPolicyWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAddMyPolicyRequestWithBody(c.Server, workspaceId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AddMyPolicy 追加一条策略语句
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+func (c *Client) AddMyPolicy(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAddMyPolicyRequest(c.Server, workspaceId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -355,11 +715,60 @@ func (c *Client) ReplaceMyPolicies(ctx context.Context, workspaceId externalRef0
 	return c.Client.Do(req)
 }
 
+// DeleteMyPolicy 删除一条策略语句
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/policies/{policyId} (the `DeleteMyPolicy` operationId).
+func (c *Client) DeleteMyPolicy(ctx context.Context, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteMyPolicyRequest(c.Server, workspaceId, policyId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetMyRouteTable 查看 workspace 路由表
 //
 // Corresponds with GET /workspaces/{workspaceId}/routes (the `GetMyRouteTable` operationId).
 func (c *Client) GetMyRouteTable(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMyRouteTableRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AddMyRouteWithBody 追加一条路由
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+func (c *Client) AddMyRouteWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAddMyRouteRequestWithBody(c.Server, workspaceId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AddMyRoute 追加一条路由
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+func (c *Client) AddMyRoute(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAddMyRouteRequest(c.Server, workspaceId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -404,11 +813,96 @@ func (c *Client) ReplaceMyRouteTable(ctx context.Context, workspaceId externalRe
 	return c.Client.Do(req)
 }
 
+// DeleteMyRoute 删除一条路由
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/routes/{routeId} (the `DeleteMyRoute` operationId).
+func (c *Client) DeleteMyRoute(ctx context.Context, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteMyRouteRequest(c.Server, workspaceId, routeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListMyServices 查看 workspace 服务
 //
 // Corresponds with GET /workspaces/{workspaceId}/services (the `ListMyServices` operationId).
 func (c *Client) ListMyServices(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListMyServicesRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListMyTokens 列出未使用的加入令牌
+//
+// Corresponds with GET /workspaces/{workspaceId}/tokens (the `ListMyTokens` operationId).
+func (c *Client) ListMyTokens(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListMyTokensRequest(c.Server, workspaceId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMyTokenWithBody 签发一次性加入令牌
+//
+// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+func (c *Client) CreateMyTokenWithBody(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMyTokenRequestWithBody(c.Server, workspaceId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMyToken 签发一次性加入令牌
+//
+// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+func (c *Client) CreateMyToken(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMyTokenRequest(c.Server, workspaceId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeMyToken 作废未使用的令牌
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/tokens/{tokenId} (the `RevokeMyToken` operationId).
+func (c *Client) RevokeMyToken(ctx context.Context, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeMyTokenRequest(c.Server, workspaceId, tokenId)
 	if err != nil {
 		return nil, err
 	}
@@ -473,6 +967,265 @@ func NewGetMyWorkspaceRequest(server string, workspaceId externalRef0.WorkspaceI
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListMyGroupsRequest constructs an http.Request for the ListMyGroups method
+func NewListMyGroupsRequest(server string, workspaceId externalRef0.WorkspaceId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateMyGroupRequest calls the generic CreateMyGroup builder with application/json body
+func NewCreateMyGroupRequest(server string, workspaceId externalRef0.WorkspaceId, body CreateMyGroupJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateMyGroupRequestWithBody(server, workspaceId, "application/json", bodyReader)
+}
+
+// NewCreateMyGroupRequestWithBody constructs an http.Request for the CreateMyGroup method, with any body, and a specified content type
+func NewCreateMyGroupRequestWithBody(server string, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteMyGroupRequest constructs an http.Request for the DeleteMyGroup method
+func NewDeleteMyGroupRequest(server string, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "groupId", groupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetMyGroupRequest constructs an http.Request for the GetMyGroup method
+func NewGetMyGroupRequest(server string, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "groupId", groupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRemoveMyGroupNodeRequest constructs an http.Request for the RemoveMyGroupNode method
+func NewRemoveMyGroupNodeRequest(server string, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "groupId", groupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "nodeId", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups/%s/nodes/%s", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAddMyGroupNodeRequest constructs an http.Request for the AddMyGroupNode method
+func NewAddMyGroupNodeRequest(server string, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "groupId", groupId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithOptions("simple", false, "nodeId", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/groups/%s/nodes/%s", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +1356,7 @@ func NewRemoveMyWorkspaceMemberRequest(server string, workspaceId externalRef0.W
 }
 
 // NewListMyWorkspaceNodesRequest constructs an http.Request for the ListMyWorkspaceNodes method
-func NewListMyWorkspaceNodesRequest(server string, workspaceId externalRef0.WorkspaceId) (*http.Request, error) {
+func NewListMyWorkspaceNodesRequest(server string, workspaceId externalRef0.WorkspaceId, params *ListMyWorkspaceNodesParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -628,10 +1381,173 @@ func NewListMyWorkspaceNodesRequest(server string, workspaceId externalRef0.Work
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Online != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "online", *params.Online, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewRemoveMyWorkspaceNodeRequest constructs an http.Request for the RemoveMyWorkspaceNode method
+func NewRemoveMyWorkspaceNodeRequest(server string, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "nodeId", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/nodes/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetMyWorkspaceNodeRequest constructs an http.Request for the GetMyWorkspaceNode method
+func NewGetMyWorkspaceNodeRequest(server string, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "nodeId", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/nodes/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateMyWorkspaceNodeRequest calls the generic UpdateMyWorkspaceNode builder with application/json body
+func NewUpdateMyWorkspaceNodeRequest(server string, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, body UpdateMyWorkspaceNodeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateMyWorkspaceNodeRequestWithBody(server, workspaceId, nodeId, "application/json", bodyReader)
+}
+
+// NewUpdateMyWorkspaceNodeRequestWithBody constructs an http.Request for the UpdateMyWorkspaceNode method, with any body, and a specified content type
+func NewUpdateMyWorkspaceNodeRequestWithBody(server string, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "nodeId", nodeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/nodes/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -666,6 +1582,53 @@ func NewListMyPoliciesRequest(server string, workspaceId externalRef0.WorkspaceI
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewAddMyPolicyRequest calls the generic AddMyPolicy builder with application/json body
+func NewAddMyPolicyRequest(server string, workspaceId externalRef0.WorkspaceId, body AddMyPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAddMyPolicyRequestWithBody(server, workspaceId, "application/json", bodyReader)
+}
+
+// NewAddMyPolicyRequestWithBody constructs an http.Request for the AddMyPolicy method, with any body, and a specified content type
+func NewAddMyPolicyRequestWithBody(server string, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/policies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -717,6 +1680,47 @@ func NewReplaceMyPoliciesRequestWithBody(server string, workspaceId externalRef0
 	return req, nil
 }
 
+// NewDeleteMyPolicyRequest constructs an http.Request for the DeleteMyPolicy method
+func NewDeleteMyPolicyRequest(server string, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "policyId", policyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/policies/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetMyRouteTableRequest constructs an http.Request for the GetMyRouteTable method
 func NewGetMyRouteTableRequest(server string, workspaceId externalRef0.WorkspaceId) (*http.Request, error) {
 	var err error
@@ -747,6 +1751,53 @@ func NewGetMyRouteTableRequest(server string, workspaceId externalRef0.Workspace
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewAddMyRouteRequest calls the generic AddMyRoute builder with application/json body
+func NewAddMyRouteRequest(server string, workspaceId externalRef0.WorkspaceId, body AddMyRouteJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAddMyRouteRequestWithBody(server, workspaceId, "application/json", bodyReader)
+}
+
+// NewAddMyRouteRequestWithBody constructs an http.Request for the AddMyRoute method, with any body, and a specified content type
+func NewAddMyRouteRequestWithBody(server string, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/routes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -798,6 +1849,47 @@ func NewReplaceMyRouteTableRequestWithBody(server string, workspaceId externalRe
 	return req, nil
 }
 
+// NewDeleteMyRouteRequest constructs an http.Request for the DeleteMyRoute method
+func NewDeleteMyRouteRequest(server string, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "routeId", routeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/routes/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListMyServicesRequest constructs an http.Request for the ListMyServices method
 func NewListMyServicesRequest(server string, workspaceId externalRef0.WorkspaceId) (*http.Request, error) {
 	var err error
@@ -825,6 +1917,128 @@ func NewListMyServicesRequest(server string, workspaceId externalRef0.WorkspaceI
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListMyTokensRequest constructs an http.Request for the ListMyTokens method
+func NewListMyTokensRequest(server string, workspaceId externalRef0.WorkspaceId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/tokens", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewCreateMyTokenRequest calls the generic CreateMyToken builder with application/json body
+func NewCreateMyTokenRequest(server string, workspaceId externalRef0.WorkspaceId, body CreateMyTokenJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateMyTokenRequestWithBody(server, workspaceId, "application/json", bodyReader)
+}
+
+// NewCreateMyTokenRequestWithBody constructs an http.Request for the CreateMyToken method, with any body, and a specified content type
+func NewCreateMyTokenRequestWithBody(server string, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/tokens", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewRevokeMyTokenRequest constructs an http.Request for the RevokeMyToken method
+func NewRevokeMyTokenRequest(server string, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "workspaceId", workspaceId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "tokenId", tokenId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/workspaces/%s/tokens/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -878,7 +2092,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListMyWorkspacesWithResponse 列出当前用户的 workspace
 	//
-	// 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。.
+	// 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -891,6 +2105,55 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /workspaces/{workspaceId} (the `GetMyWorkspace` operationId).
 	GetMyWorkspaceWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*GetMyWorkspaceResponse, error)
+
+	// ListMyGroupsWithResponse 列出组
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/groups (the `ListMyGroups` operationId).
+	ListMyGroupsWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyGroupsResponse, error)
+
+	// CreateMyGroupWithBodyWithResponse 创建组
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+	CreateMyGroupWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMyGroupResponse, error)
+
+	// CreateMyGroupWithResponse 创建组
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+	CreateMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMyGroupResponse, error)
+
+	// DeleteMyGroupWithResponse 删除组
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId} (the `DeleteMyGroup` operationId).
+	DeleteMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*DeleteMyGroupResponse, error)
+
+	// GetMyGroupWithResponse 查看组
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/groups/{groupId} (the `GetMyGroup` operationId).
+	GetMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*GetMyGroupResponse, error)
+
+	// RemoveMyGroupNodeWithResponse 把 node 移出组
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `RemoveMyGroupNode` operationId).
+	RemoveMyGroupNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*RemoveMyGroupNodeResponse, error)
+
+	// AddMyGroupNodeWithResponse 把 node 加入组
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `AddMyGroupNode` operationId).
+	AddMyGroupNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*AddMyGroupNodeResponse, error)
 
 	// ListMyWorkspaceMembersWithResponse 查看 workspace 成员
 	//
@@ -925,7 +2188,35 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/nodes (the `ListMyWorkspaceNodes` operationId).
-	ListMyWorkspaceNodesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyWorkspaceNodesResponse, error)
+	ListMyWorkspaceNodesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, params *ListMyWorkspaceNodesParams, reqEditors ...RequestEditorFn) (*ListMyWorkspaceNodesResponse, error)
+
+	// RemoveMyWorkspaceNodeWithResponse 移除节点
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/nodes/{nodeId} (the `RemoveMyWorkspaceNode` operationId).
+	RemoveMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*RemoveMyWorkspaceNodeResponse, error)
+
+	// GetMyWorkspaceNodeWithResponse 查看节点详情
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/nodes/{nodeId} (the `GetMyWorkspaceNode` operationId).
+	GetMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*GetMyWorkspaceNodeResponse, error)
+
+	// UpdateMyWorkspaceNodeWithBodyWithResponse 改名或调整节点角色上限
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+	UpdateMyWorkspaceNodeWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateMyWorkspaceNodeResponse, error)
+
+	// UpdateMyWorkspaceNodeWithResponse 改名或调整节点角色上限
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+	UpdateMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, body UpdateMyWorkspaceNodeJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMyWorkspaceNodeResponse, error)
 
 	// ListMyPoliciesWithResponse 查看 workspace 策略
 	//
@@ -933,6 +2224,20 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/policies (the `ListMyPolicies` operationId).
 	ListMyPoliciesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyPoliciesResponse, error)
+
+	// AddMyPolicyWithBodyWithResponse 追加一条策略语句
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+	AddMyPolicyWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AddMyPolicyResponse, error)
+
+	// AddMyPolicyWithResponse 追加一条策略语句
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+	AddMyPolicyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AddMyPolicyResponse, error)
 
 	// ReplaceMyPoliciesWithBodyWithResponse 替换 workspace 策略
 	//
@@ -948,12 +2253,33 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /workspaces/{workspaceId}/policies (the `ReplaceMyPolicies` operationId).
 	ReplaceMyPoliciesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body ReplaceMyPoliciesJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceMyPoliciesResponse, error)
 
+	// DeleteMyPolicyWithResponse 删除一条策略语句
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/policies/{policyId} (the `DeleteMyPolicy` operationId).
+	DeleteMyPolicyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*DeleteMyPolicyResponse, error)
+
 	// GetMyRouteTableWithResponse 查看 workspace 路由表
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/routes (the `GetMyRouteTable` operationId).
 	GetMyRouteTableWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*GetMyRouteTableResponse, error)
+
+	// AddMyRouteWithBodyWithResponse 追加一条路由
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+	AddMyRouteWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AddMyRouteResponse, error)
+
+	// AddMyRouteWithResponse 追加一条路由
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+	AddMyRouteWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*AddMyRouteResponse, error)
 
 	// ReplaceMyRouteTableWithBodyWithResponse 替换 workspace 路由表
 	//
@@ -969,12 +2295,53 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /workspaces/{workspaceId}/routes (the `ReplaceMyRouteTable` operationId).
 	ReplaceMyRouteTableWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body ReplaceMyRouteTableJSONRequestBody, reqEditors ...RequestEditorFn) (*ReplaceMyRouteTableResponse, error)
 
+	// DeleteMyRouteWithResponse 删除一条路由
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/routes/{routeId} (the `DeleteMyRoute` operationId).
+	DeleteMyRouteWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*DeleteMyRouteResponse, error)
+
 	// ListMyServicesWithResponse 查看 workspace 服务
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /workspaces/{workspaceId}/services (the `ListMyServices` operationId).
 	ListMyServicesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyServicesResponse, error)
+
+	// ListMyTokensWithResponse 列出未使用的加入令牌
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /workspaces/{workspaceId}/tokens (the `ListMyTokens` operationId).
+	ListMyTokensWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyTokensResponse, error)
+
+	// CreateMyTokenWithBodyWithResponse 签发一次性加入令牌
+	//
+	// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+	// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+	CreateMyTokenWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMyTokenResponse, error)
+
+	// CreateMyTokenWithResponse 签发一次性加入令牌
+	//
+	// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+	// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+	CreateMyTokenWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMyTokenResponse, error)
+
+	// RevokeMyTokenWithResponse 作废未使用的令牌
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /workspaces/{workspaceId}/tokens/{tokenId} (the `RevokeMyToken` operationId).
+	RevokeMyTokenWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*RevokeMyTokenResponse, error)
 }
 
 type ListMyWorkspacesResponse struct {
@@ -1066,6 +2433,287 @@ func (r GetMyWorkspaceResponse) ContentType() string {
 	return ""
 }
 
+type ListMyGroupsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]externalRef0.Group
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListMyGroupsResponse) GetJSON200() *[]externalRef0.Group {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListMyGroupsResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ListMyGroupsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListMyGroupsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListMyGroupsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListMyGroupsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateMyGroupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *externalRef0.Group
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *externalRef0.Conflict
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateMyGroupResponse) GetJSON201() *externalRef0.Group {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CreateMyGroupResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CreateMyGroupResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateMyGroupResponse) GetJSON409() *externalRef0.Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateMyGroupResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateMyGroupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateMyGroupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateMyGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteMyGroupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r DeleteMyGroupResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteMyGroupResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteMyGroupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteMyGroupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteMyGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetMyGroupResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *externalRef0.Group
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetMyGroupResponse) GetJSON200() *externalRef0.Group {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetMyGroupResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetMyGroupResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMyGroupResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMyGroupResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetMyGroupResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RemoveMyGroupNodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RemoveMyGroupNodeResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r RemoveMyGroupNodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveMyGroupNodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveMyGroupNodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RemoveMyGroupNodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AddMyGroupNodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AddMyGroupNodeResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AddMyGroupNodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AddMyGroupNodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AddMyGroupNodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AddMyGroupNodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListMyWorkspaceMembersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -1119,6 +2767,8 @@ type UpsertMyWorkspaceMemberResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *externalRef0.WorkspaceMember
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *externalRef0.NotFound
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -1128,6 +2778,11 @@ type UpsertMyWorkspaceMemberResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r UpsertMyWorkspaceMemberResponse) GetJSON200() *externalRef0.WorkspaceMember {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r UpsertMyWorkspaceMemberResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -1265,6 +2920,157 @@ func (r ListMyWorkspaceNodesResponse) ContentType() string {
 	return ""
 }
 
+type RemoveMyWorkspaceNodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RemoveMyWorkspaceNodeResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r RemoveMyWorkspaceNodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveMyWorkspaceNodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveMyWorkspaceNodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RemoveMyWorkspaceNodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetMyWorkspaceNodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *externalRef0.Node
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetMyWorkspaceNodeResponse) GetJSON200() *externalRef0.Node {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetMyWorkspaceNodeResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetMyWorkspaceNodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMyWorkspaceNodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMyWorkspaceNodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetMyWorkspaceNodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateMyWorkspaceNodeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *externalRef0.Node
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *externalRef0.Conflict
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateMyWorkspaceNodeResponse) GetJSON200() *externalRef0.Node {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r UpdateMyWorkspaceNodeResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UpdateMyWorkspaceNodeResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r UpdateMyWorkspaceNodeResponse) GetJSON409() *externalRef0.Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateMyWorkspaceNodeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateMyWorkspaceNodeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateMyWorkspaceNodeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateMyWorkspaceNodeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListMyPoliciesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -1307,6 +3113,61 @@ func (r ListMyPoliciesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListMyPoliciesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AddMyPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *externalRef0.PolicyStatement
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AddMyPolicyResponse) GetJSON201() *externalRef0.PolicyStatement {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AddMyPolicyResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AddMyPolicyResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AddMyPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AddMyPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AddMyPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AddMyPolicyResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1368,6 +3229,47 @@ func (r ReplaceMyPoliciesResponse) ContentType() string {
 	return ""
 }
 
+type DeleteMyPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r DeleteMyPolicyResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteMyPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteMyPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteMyPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteMyPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetMyRouteTableResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -1410,6 +3312,61 @@ func (r GetMyRouteTableResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetMyRouteTableResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AddMyRouteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *externalRef0.Route
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AddMyRouteResponse) GetJSON201() *externalRef0.Route {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AddMyRouteResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AddMyRouteResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AddMyRouteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AddMyRouteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AddMyRouteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AddMyRouteResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -1471,6 +3428,47 @@ func (r ReplaceMyRouteTableResponse) ContentType() string {
 	return ""
 }
 
+type DeleteMyRouteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r DeleteMyRouteResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteMyRouteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteMyRouteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteMyRouteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteMyRouteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type ListMyServicesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -1519,9 +3517,160 @@ func (r ListMyServicesResponse) ContentType() string {
 	return ""
 }
 
+type ListMyTokensResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]externalRef0.Token
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListMyTokensResponse) GetJSON200() *[]externalRef0.Token {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListMyTokensResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r ListMyTokensResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListMyTokensResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListMyTokensResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListMyTokensResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateMyTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *externalRef0.TokenCreated
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *externalRef0.BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *externalRef0.Conflict
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateMyTokenResponse) GetJSON201() *externalRef0.TokenCreated {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CreateMyTokenResponse) GetJSON400() *externalRef0.BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CreateMyTokenResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateMyTokenResponse) GetJSON409() *externalRef0.Conflict {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateMyTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateMyTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateMyTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateMyTokenResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokeMyTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *externalRef0.NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RevokeMyTokenResponse) GetJSON404() *externalRef0.NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeMyTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeMyTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeMyTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeMyTokenResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListMyWorkspacesWithResponse 列出当前用户的 workspace
 //
-// 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。.
+// 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -1545,6 +3694,97 @@ func (c *ClientWithResponses) GetMyWorkspaceWithResponse(ctx context.Context, wo
 		return nil, err
 	}
 	return ParseGetMyWorkspaceResponse(rsp)
+}
+
+// ListMyGroupsWithResponse 列出组
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /workspaces/{workspaceId}/groups (the `ListMyGroups` operationId).
+func (c *ClientWithResponses) ListMyGroupsWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyGroupsResponse, error) {
+	rsp, err := c.ListMyGroups(ctx, workspaceId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListMyGroupsResponse(rsp)
+}
+
+// CreateMyGroupWithBodyWithResponse 创建组
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+func (c *ClientWithResponses) CreateMyGroupWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMyGroupResponse, error) {
+	rsp, err := c.CreateMyGroupWithBody(ctx, workspaceId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMyGroupResponse(rsp)
+}
+
+// CreateMyGroupWithResponse 创建组
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/groups (the `CreateMyGroup` operationId).
+func (c *ClientWithResponses) CreateMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyGroupJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMyGroupResponse, error) {
+	rsp, err := c.CreateMyGroup(ctx, workspaceId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMyGroupResponse(rsp)
+}
+
+// DeleteMyGroupWithResponse 删除组
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId} (the `DeleteMyGroup` operationId).
+func (c *ClientWithResponses) DeleteMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*DeleteMyGroupResponse, error) {
+	rsp, err := c.DeleteMyGroup(ctx, workspaceId, groupId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteMyGroupResponse(rsp)
+}
+
+// GetMyGroupWithResponse 查看组
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /workspaces/{workspaceId}/groups/{groupId} (the `GetMyGroup` operationId).
+func (c *ClientWithResponses) GetMyGroupWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, reqEditors ...RequestEditorFn) (*GetMyGroupResponse, error) {
+	rsp, err := c.GetMyGroup(ctx, workspaceId, groupId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMyGroupResponse(rsp)
+}
+
+// RemoveMyGroupNodeWithResponse 把 node 移出组
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `RemoveMyGroupNode` operationId).
+func (c *ClientWithResponses) RemoveMyGroupNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*RemoveMyGroupNodeResponse, error) {
+	rsp, err := c.RemoveMyGroupNode(ctx, workspaceId, groupId, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveMyGroupNodeResponse(rsp)
+}
+
+// AddMyGroupNodeWithResponse 把 node 加入组
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId} (the `AddMyGroupNode` operationId).
+func (c *ClientWithResponses) AddMyGroupNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*AddMyGroupNodeResponse, error) {
+	rsp, err := c.AddMyGroupNode(ctx, workspaceId, groupId, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAddMyGroupNodeResponse(rsp)
 }
 
 // ListMyWorkspaceMembersWithResponse 查看 workspace 成员
@@ -1604,12 +3844,64 @@ func (c *ClientWithResponses) RemoveMyWorkspaceMemberWithResponse(ctx context.Co
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /workspaces/{workspaceId}/nodes (the `ListMyWorkspaceNodes` operationId).
-func (c *ClientWithResponses) ListMyWorkspaceNodesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyWorkspaceNodesResponse, error) {
-	rsp, err := c.ListMyWorkspaceNodes(ctx, workspaceId, reqEditors...)
+func (c *ClientWithResponses) ListMyWorkspaceNodesWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, params *ListMyWorkspaceNodesParams, reqEditors ...RequestEditorFn) (*ListMyWorkspaceNodesResponse, error) {
+	rsp, err := c.ListMyWorkspaceNodes(ctx, workspaceId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseListMyWorkspaceNodesResponse(rsp)
+}
+
+// RemoveMyWorkspaceNodeWithResponse 移除节点
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/nodes/{nodeId} (the `RemoveMyWorkspaceNode` operationId).
+func (c *ClientWithResponses) RemoveMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*RemoveMyWorkspaceNodeResponse, error) {
+	rsp, err := c.RemoveMyWorkspaceNode(ctx, workspaceId, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveMyWorkspaceNodeResponse(rsp)
+}
+
+// GetMyWorkspaceNodeWithResponse 查看节点详情
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /workspaces/{workspaceId}/nodes/{nodeId} (the `GetMyWorkspaceNode` operationId).
+func (c *ClientWithResponses) GetMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, reqEditors ...RequestEditorFn) (*GetMyWorkspaceNodeResponse, error) {
+	rsp, err := c.GetMyWorkspaceNode(ctx, workspaceId, nodeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMyWorkspaceNodeResponse(rsp)
+}
+
+// UpdateMyWorkspaceNodeWithBodyWithResponse 改名或调整节点角色上限
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+func (c *ClientWithResponses) UpdateMyWorkspaceNodeWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateMyWorkspaceNodeResponse, error) {
+	rsp, err := c.UpdateMyWorkspaceNodeWithBody(ctx, workspaceId, nodeId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateMyWorkspaceNodeResponse(rsp)
+}
+
+// UpdateMyWorkspaceNodeWithResponse 改名或调整节点角色上限
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /workspaces/{workspaceId}/nodes/{nodeId} (the `UpdateMyWorkspaceNode` operationId).
+func (c *ClientWithResponses) UpdateMyWorkspaceNodeWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId, body UpdateMyWorkspaceNodeJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMyWorkspaceNodeResponse, error) {
+	rsp, err := c.UpdateMyWorkspaceNode(ctx, workspaceId, nodeId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateMyWorkspaceNodeResponse(rsp)
 }
 
 // ListMyPoliciesWithResponse 查看 workspace 策略
@@ -1623,6 +3915,32 @@ func (c *ClientWithResponses) ListMyPoliciesWithResponse(ctx context.Context, wo
 		return nil, err
 	}
 	return ParseListMyPoliciesResponse(rsp)
+}
+
+// AddMyPolicyWithBodyWithResponse 追加一条策略语句
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+func (c *ClientWithResponses) AddMyPolicyWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AddMyPolicyResponse, error) {
+	rsp, err := c.AddMyPolicyWithBody(ctx, workspaceId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAddMyPolicyResponse(rsp)
+}
+
+// AddMyPolicyWithResponse 追加一条策略语句
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/policies (the `AddMyPolicy` operationId).
+func (c *ClientWithResponses) AddMyPolicyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AddMyPolicyResponse, error) {
+	rsp, err := c.AddMyPolicy(ctx, workspaceId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAddMyPolicyResponse(rsp)
 }
 
 // ReplaceMyPoliciesWithBodyWithResponse 替换 workspace 策略
@@ -1651,6 +3969,19 @@ func (c *ClientWithResponses) ReplaceMyPoliciesWithResponse(ctx context.Context,
 	return ParseReplaceMyPoliciesResponse(rsp)
 }
 
+// DeleteMyPolicyWithResponse 删除一条策略语句
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/policies/{policyId} (the `DeleteMyPolicy` operationId).
+func (c *ClientWithResponses) DeleteMyPolicyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*DeleteMyPolicyResponse, error) {
+	rsp, err := c.DeleteMyPolicy(ctx, workspaceId, policyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteMyPolicyResponse(rsp)
+}
+
 // GetMyRouteTableWithResponse 查看 workspace 路由表
 //
 // Returns a wrapper object for the known response body format(s).
@@ -1662,6 +3993,32 @@ func (c *ClientWithResponses) GetMyRouteTableWithResponse(ctx context.Context, w
 		return nil, err
 	}
 	return ParseGetMyRouteTableResponse(rsp)
+}
+
+// AddMyRouteWithBodyWithResponse 追加一条路由
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+func (c *ClientWithResponses) AddMyRouteWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AddMyRouteResponse, error) {
+	rsp, err := c.AddMyRouteWithBody(ctx, workspaceId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAddMyRouteResponse(rsp)
+}
+
+// AddMyRouteWithResponse 追加一条路由
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/routes (the `AddMyRoute` operationId).
+func (c *ClientWithResponses) AddMyRouteWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body AddMyRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*AddMyRouteResponse, error) {
+	rsp, err := c.AddMyRoute(ctx, workspaceId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAddMyRouteResponse(rsp)
 }
 
 // ReplaceMyRouteTableWithBodyWithResponse 替换 workspace 路由表
@@ -1690,6 +4047,19 @@ func (c *ClientWithResponses) ReplaceMyRouteTableWithResponse(ctx context.Contex
 	return ParseReplaceMyRouteTableResponse(rsp)
 }
 
+// DeleteMyRouteWithResponse 删除一条路由
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/routes/{routeId} (the `DeleteMyRoute` operationId).
+func (c *ClientWithResponses) DeleteMyRouteWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*DeleteMyRouteResponse, error) {
+	rsp, err := c.DeleteMyRoute(ctx, workspaceId, routeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteMyRouteResponse(rsp)
+}
+
 // ListMyServicesWithResponse 查看 workspace 服务
 //
 // Returns a wrapper object for the known response body format(s).
@@ -1701,6 +4071,64 @@ func (c *ClientWithResponses) ListMyServicesWithResponse(ctx context.Context, wo
 		return nil, err
 	}
 	return ParseListMyServicesResponse(rsp)
+}
+
+// ListMyTokensWithResponse 列出未使用的加入令牌
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /workspaces/{workspaceId}/tokens (the `ListMyTokens` operationId).
+func (c *ClientWithResponses) ListMyTokensWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, reqEditors ...RequestEditorFn) (*ListMyTokensResponse, error) {
+	rsp, err := c.ListMyTokens(ctx, workspaceId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListMyTokensResponse(rsp)
+}
+
+// CreateMyTokenWithBodyWithResponse 签发一次性加入令牌
+//
+// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+func (c *ClientWithResponses) CreateMyTokenWithBodyWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMyTokenResponse, error) {
+	rsp, err := c.CreateMyTokenWithBody(ctx, workspaceId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMyTokenResponse(rsp)
+}
+
+// CreateMyTokenWithResponse 签发一次性加入令牌
+//
+// 签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+// 先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /workspaces/{workspaceId}/tokens (the `CreateMyToken` operationId).
+func (c *ClientWithResponses) CreateMyTokenWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, body CreateMyTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMyTokenResponse, error) {
+	rsp, err := c.CreateMyToken(ctx, workspaceId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMyTokenResponse(rsp)
+}
+
+// RevokeMyTokenWithResponse 作废未使用的令牌
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /workspaces/{workspaceId}/tokens/{tokenId} (the `RevokeMyToken` operationId).
+func (c *ClientWithResponses) RevokeMyTokenWithResponse(ctx context.Context, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid, reqEditors ...RequestEditorFn) (*RevokeMyTokenResponse, error) {
+	rsp, err := c.RevokeMyToken(ctx, workspaceId, tokenId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeMyTokenResponse(rsp)
 }
 
 // ParseListMyWorkspacesResponse parses an HTTP response from a ListMyWorkspacesWithResponse call
@@ -1749,6 +4177,206 @@ func ParseGetMyWorkspaceResponse(rsp *http.Response) (*GetMyWorkspaceResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListMyGroupsResponse parses an HTTP response from a ListMyGroupsWithResponse call
+func ParseListMyGroupsResponse(rsp *http.Response) (*ListMyGroupsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListMyGroupsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []externalRef0.Group
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateMyGroupResponse parses an HTTP response from a CreateMyGroupWithResponse call
+func ParseCreateMyGroupResponse(rsp *http.Response) (*CreateMyGroupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateMyGroupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest externalRef0.Group
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteMyGroupResponse parses an HTTP response from a DeleteMyGroupWithResponse call
+func ParseDeleteMyGroupResponse(rsp *http.Response) (*DeleteMyGroupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteMyGroupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetMyGroupResponse parses an HTTP response from a GetMyGroupWithResponse call
+func ParseGetMyGroupResponse(rsp *http.Response) (*GetMyGroupResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMyGroupResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest externalRef0.Group
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRemoveMyGroupNodeResponse parses an HTTP response from a RemoveMyGroupNodeWithResponse call
+func ParseRemoveMyGroupNodeResponse(rsp *http.Response) (*RemoveMyGroupNodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveMyGroupNodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAddMyGroupNodeResponse parses an HTTP response from a AddMyGroupNodeWithResponse call
+func ParseAddMyGroupNodeResponse(rsp *http.Response) (*AddMyGroupNodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AddMyGroupNodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest externalRef0.NotFound
@@ -1815,6 +4443,13 @@ func ParseUpsertMyWorkspaceMemberResponse(rsp *http.Response) (*UpsertMyWorkspac
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest externalRef0.NotFound
@@ -1904,6 +4539,115 @@ func ParseListMyWorkspaceNodesResponse(rsp *http.Response) (*ListMyWorkspaceNode
 	return response, nil
 }
 
+// ParseRemoveMyWorkspaceNodeResponse parses an HTTP response from a RemoveMyWorkspaceNodeWithResponse call
+func ParseRemoveMyWorkspaceNodeResponse(rsp *http.Response) (*RemoveMyWorkspaceNodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveMyWorkspaceNodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetMyWorkspaceNodeResponse parses an HTTP response from a GetMyWorkspaceNodeWithResponse call
+func ParseGetMyWorkspaceNodeResponse(rsp *http.Response) (*GetMyWorkspaceNodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMyWorkspaceNodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest externalRef0.Node
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateMyWorkspaceNodeResponse parses an HTTP response from a UpdateMyWorkspaceNodeWithResponse call
+func ParseUpdateMyWorkspaceNodeResponse(rsp *http.Response) (*UpdateMyWorkspaceNodeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateMyWorkspaceNodeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest externalRef0.Node
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListMyPoliciesResponse parses an HTTP response from a ListMyPoliciesWithResponse call
 func ParseListMyPoliciesResponse(rsp *http.Response) (*ListMyPoliciesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -1924,6 +4668,46 @@ func ParseListMyPoliciesResponse(rsp *http.Response) (*ListMyPoliciesResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAddMyPolicyResponse parses an HTTP response from a AddMyPolicyWithResponse call
+func ParseAddMyPolicyResponse(rsp *http.Response) (*AddMyPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AddMyPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest externalRef0.PolicyStatement
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest externalRef0.NotFound
@@ -1977,6 +4761,35 @@ func ParseReplaceMyPoliciesResponse(rsp *http.Response) (*ReplaceMyPoliciesRespo
 	return response, nil
 }
 
+// ParseDeleteMyPolicyResponse parses an HTTP response from a DeleteMyPolicyWithResponse call
+func ParseDeleteMyPolicyResponse(rsp *http.Response) (*DeleteMyPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteMyPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetMyRouteTableResponse parses an HTTP response from a GetMyRouteTableWithResponse call
 func ParseGetMyRouteTableResponse(rsp *http.Response) (*GetMyRouteTableResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -1997,6 +4810,46 @@ func ParseGetMyRouteTableResponse(rsp *http.Response) (*GetMyRouteTableResponse,
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAddMyRouteResponse parses an HTTP response from a AddMyRouteWithResponse call
+func ParseAddMyRouteResponse(rsp *http.Response) (*AddMyRouteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AddMyRouteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest externalRef0.Route
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest externalRef0.NotFound
@@ -2050,6 +4903,35 @@ func ParseReplaceMyRouteTableResponse(rsp *http.Response) (*ReplaceMyRouteTableR
 	return response, nil
 }
 
+// ParseDeleteMyRouteResponse parses an HTTP response from a DeleteMyRouteWithResponse call
+func ParseDeleteMyRouteResponse(rsp *http.Response) (*DeleteMyRouteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteMyRouteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListMyServicesResponse parses an HTTP response from a ListMyServicesWithResponse call
 func ParseListMyServicesResponse(rsp *http.Response) (*ListMyServicesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -2083,6 +4965,115 @@ func ParseListMyServicesResponse(rsp *http.Response) (*ListMyServicesResponse, e
 	return response, nil
 }
 
+// ParseListMyTokensResponse parses an HTTP response from a ListMyTokensWithResponse call
+func ParseListMyTokensResponse(rsp *http.Response) (*ListMyTokensResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListMyTokensResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []externalRef0.Token
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateMyTokenResponse parses an HTTP response from a CreateMyTokenWithResponse call
+func ParseCreateMyTokenResponse(rsp *http.Response) (*CreateMyTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateMyTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest externalRef0.TokenCreated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevokeMyTokenResponse parses an HTTP response from a RevokeMyTokenWithResponse call
+func ParseRevokeMyTokenResponse(rsp *http.Response) (*RevokeMyTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeMyTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 	// ListMyWorkspaces 列出当前用户的 workspace
@@ -2091,6 +5082,24 @@ type ServerInterface interface {
 	// GetMyWorkspace 查看自己有权限的 workspace
 	// (GET /workspaces/{workspaceId})
 	GetMyWorkspace(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// ListMyGroups 列出组
+	// (GET /workspaces/{workspaceId}/groups)
+	ListMyGroups(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// CreateMyGroup 创建组
+	// (POST /workspaces/{workspaceId}/groups)
+	CreateMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// DeleteMyGroup 删除组
+	// (DELETE /workspaces/{workspaceId}/groups/{groupId})
+	DeleteMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId)
+	// GetMyGroup 查看组
+	// (GET /workspaces/{workspaceId}/groups/{groupId})
+	GetMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId)
+	// RemoveMyGroupNode 把 node 移出组
+	// (DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId})
+	RemoveMyGroupNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId)
+	// AddMyGroupNode 把 node 加入组
+	// (PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId})
+	AddMyGroupNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId)
 	// ListMyWorkspaceMembers 查看 workspace 成员
 	// (GET /workspaces/{workspaceId}/members)
 	ListMyWorkspaceMembers(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
@@ -2102,22 +5111,52 @@ type ServerInterface interface {
 	RemoveMyWorkspaceMember(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, memberId externalRef0.Uuid)
 	// ListMyWorkspaceNodes 查看 workspace 节点目录
 	// (GET /workspaces/{workspaceId}/nodes)
-	ListMyWorkspaceNodes(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	ListMyWorkspaceNodes(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, params ListMyWorkspaceNodesParams)
+	// RemoveMyWorkspaceNode 移除节点
+	// (DELETE /workspaces/{workspaceId}/nodes/{nodeId})
+	RemoveMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId)
+	// GetMyWorkspaceNode 查看节点详情
+	// (GET /workspaces/{workspaceId}/nodes/{nodeId})
+	GetMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId)
+	// UpdateMyWorkspaceNode 改名或调整节点角色上限
+	// (PATCH /workspaces/{workspaceId}/nodes/{nodeId})
+	UpdateMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId)
 	// ListMyPolicies 查看 workspace 策略
 	// (GET /workspaces/{workspaceId}/policies)
 	ListMyPolicies(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// AddMyPolicy 追加一条策略语句
+	// (POST /workspaces/{workspaceId}/policies)
+	AddMyPolicy(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
 	// ReplaceMyPolicies 替换 workspace 策略
 	// (PUT /workspaces/{workspaceId}/policies)
 	ReplaceMyPolicies(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// DeleteMyPolicy 删除一条策略语句
+	// (DELETE /workspaces/{workspaceId}/policies/{policyId})
+	DeleteMyPolicy(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid)
 	// GetMyRouteTable 查看 workspace 路由表
 	// (GET /workspaces/{workspaceId}/routes)
 	GetMyRouteTable(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// AddMyRoute 追加一条路由
+	// (POST /workspaces/{workspaceId}/routes)
+	AddMyRoute(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
 	// ReplaceMyRouteTable 替换 workspace 路由表
 	// (PUT /workspaces/{workspaceId}/routes)
 	ReplaceMyRouteTable(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// DeleteMyRoute 删除一条路由
+	// (DELETE /workspaces/{workspaceId}/routes/{routeId})
+	DeleteMyRoute(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid)
 	// ListMyServices 查看 workspace 服务
 	// (GET /workspaces/{workspaceId}/services)
 	ListMyServices(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// ListMyTokens 列出未使用的加入令牌
+	// (GET /workspaces/{workspaceId}/tokens)
+	ListMyTokens(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// CreateMyToken 签发一次性加入令牌
+	// (POST /workspaces/{workspaceId}/tokens)
+	CreateMyToken(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId)
+	// RevokeMyToken 作废未使用的令牌
+	// (DELETE /workspaces/{workspaceId}/tokens/{tokenId})
+	RevokeMyToken(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -2160,6 +5199,216 @@ func (siw *ServerInterfaceWrapper) GetMyWorkspace(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetMyWorkspace(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListMyGroups operation middleware
+func (siw *ServerInterfaceWrapper) ListMyGroups(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListMyGroups(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateMyGroup operation middleware
+func (siw *ServerInterfaceWrapper) CreateMyGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateMyGroup(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteMyGroup operation middleware
+func (siw *ServerInterfaceWrapper) DeleteMyGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "groupId" -------------
+	var groupId externalRef0.GroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "groupId", r.PathValue("groupId"), &groupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteMyGroup(w, r, workspaceId, groupId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMyGroup operation middleware
+func (siw *ServerInterfaceWrapper) GetMyGroup(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "groupId" -------------
+	var groupId externalRef0.GroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "groupId", r.PathValue("groupId"), &groupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMyGroup(w, r, workspaceId, groupId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemoveMyGroupNode operation middleware
+func (siw *ServerInterfaceWrapper) RemoveMyGroupNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "groupId" -------------
+	var groupId externalRef0.GroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "groupId", r.PathValue("groupId"), &groupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId externalRef0.NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemoveMyGroupNode(w, r, workspaceId, groupId, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AddMyGroupNode operation middleware
+func (siw *ServerInterfaceWrapper) AddMyGroupNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "groupId" -------------
+	var groupId externalRef0.GroupId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "groupId", r.PathValue("groupId"), &groupId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "groupId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId externalRef0.NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AddMyGroupNode(w, r, workspaceId, groupId, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2271,8 +5520,129 @@ func (siw *ServerInterfaceWrapper) ListMyWorkspaceNodes(w http.ResponseWriter, r
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListMyWorkspaceNodesParams
+
+	// ------------- Optional query parameter "online" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "online", r.URL.Query(), &params.Online, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "online"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "online", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListMyWorkspaceNodes(w, r, workspaceId)
+		siw.Handler.ListMyWorkspaceNodes(w, r, workspaceId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemoveMyWorkspaceNode operation middleware
+func (siw *ServerInterfaceWrapper) RemoveMyWorkspaceNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId externalRef0.NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemoveMyWorkspaceNode(w, r, workspaceId, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetMyWorkspaceNode operation middleware
+func (siw *ServerInterfaceWrapper) GetMyWorkspaceNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId externalRef0.NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMyWorkspaceNode(w, r, workspaceId, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateMyWorkspaceNode operation middleware
+func (siw *ServerInterfaceWrapper) UpdateMyWorkspaceNode(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId externalRef0.NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", r.PathValue("nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateMyWorkspaceNode(w, r, workspaceId, nodeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2308,6 +5678,32 @@ func (siw *ServerInterfaceWrapper) ListMyPolicies(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// AddMyPolicy operation middleware
+func (siw *ServerInterfaceWrapper) AddMyPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AddMyPolicy(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ReplaceMyPolicies operation middleware
 func (siw *ServerInterfaceWrapper) ReplaceMyPolicies(w http.ResponseWriter, r *http.Request) {
 
@@ -2325,6 +5721,41 @@ func (siw *ServerInterfaceWrapper) ReplaceMyPolicies(w http.ResponseWriter, r *h
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ReplaceMyPolicies(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// DeleteMyPolicy operation middleware
+func (siw *ServerInterfaceWrapper) DeleteMyPolicy(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "policyId" -------------
+	var policyId externalRef0.Uuid
+
+	err = runtime.BindStyledParameterWithOptions("simple", "policyId", r.PathValue("policyId"), &policyId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "policyId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteMyPolicy(w, r, workspaceId, policyId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2360,6 +5791,32 @@ func (siw *ServerInterfaceWrapper) GetMyRouteTable(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// AddMyRoute operation middleware
+func (siw *ServerInterfaceWrapper) AddMyRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AddMyRoute(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ReplaceMyRouteTable operation middleware
 func (siw *ServerInterfaceWrapper) ReplaceMyRouteTable(w http.ResponseWriter, r *http.Request) {
 
@@ -2386,6 +5843,41 @@ func (siw *ServerInterfaceWrapper) ReplaceMyRouteTable(w http.ResponseWriter, r 
 	handler.ServeHTTP(w, r)
 }
 
+// DeleteMyRoute operation middleware
+func (siw *ServerInterfaceWrapper) DeleteMyRoute(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "routeId" -------------
+	var routeId externalRef0.Uuid
+
+	err = runtime.BindStyledParameterWithOptions("simple", "routeId", r.PathValue("routeId"), &routeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "routeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.DeleteMyRoute(w, r, workspaceId, routeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListMyServices operation middleware
 func (siw *ServerInterfaceWrapper) ListMyServices(w http.ResponseWriter, r *http.Request) {
 
@@ -2403,6 +5895,93 @@ func (siw *ServerInterfaceWrapper) ListMyServices(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListMyServices(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListMyTokens operation middleware
+func (siw *ServerInterfaceWrapper) ListMyTokens(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListMyTokens(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateMyToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateMyToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateMyToken(w, r, workspaceId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeMyToken operation middleware
+func (siw *ServerInterfaceWrapper) RevokeMyToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "workspaceId" -------------
+	var workspaceId externalRef0.WorkspaceId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workspaceId", r.PathValue("workspaceId"), &workspaceId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workspaceId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "tokenId" -------------
+	var tokenId externalRef0.Uuid
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tokenId", r.PathValue("tokenId"), &tokenId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tokenId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeMyToken(w, r, workspaceId, tokenId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2537,11 +6116,27 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/members", wrapper.ListMyWorkspaceMembers)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/workspaces/{workspaceId}/members", wrapper.UpsertMyWorkspaceMember)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/members/{memberId}", wrapper.RemoveMyWorkspaceMember)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/tokens", wrapper.ListMyTokens)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/workspaces/{workspaceId}/tokens", wrapper.CreateMyToken)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/tokens/{tokenId}", wrapper.RevokeMyToken)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/nodes", wrapper.ListMyWorkspaceNodes)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/nodes/{nodeId}", wrapper.RemoveMyWorkspaceNode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/nodes/{nodeId}", wrapper.GetMyWorkspaceNode)
+	m.HandleFunc(http.MethodPatch+" "+options.BaseURL+"/workspaces/{workspaceId}/nodes/{nodeId}", wrapper.UpdateMyWorkspaceNode)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/groups", wrapper.ListMyGroups)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/workspaces/{workspaceId}/groups", wrapper.CreateMyGroup)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/groups/{groupId}", wrapper.DeleteMyGroup)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/groups/{groupId}", wrapper.GetMyGroup)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}", wrapper.RemoveMyGroupNode)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}", wrapper.AddMyGroupNode)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/routes", wrapper.GetMyRouteTable)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/workspaces/{workspaceId}/routes", wrapper.AddMyRoute)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/workspaces/{workspaceId}/routes", wrapper.ReplaceMyRouteTable)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/routes/{routeId}", wrapper.DeleteMyRoute)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/policies", wrapper.ListMyPolicies)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/workspaces/{workspaceId}/policies", wrapper.AddMyPolicy)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/workspaces/{workspaceId}/policies", wrapper.ReplaceMyPolicies)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/workspaces/{workspaceId}/policies/{policyId}", wrapper.DeleteMyPolicy)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/workspaces/{workspaceId}/services", wrapper.ListMyServices)
 
 	return m
@@ -2595,6 +6190,255 @@ type GetMyWorkspace404JSONResponse struct {
 }
 
 func (response GetMyWorkspace404JSONResponse) VisitGetMyWorkspaceResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyGroupsRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+}
+
+type ListMyGroupsResponseObject interface {
+	VisitListMyGroupsResponse(w http.ResponseWriter) error
+}
+
+type ListMyGroups200JSONResponse []externalRef0.Group
+
+func (response ListMyGroups200JSONResponse) VisitListMyGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyGroups404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response ListMyGroups404JSONResponse) VisitListMyGroupsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyGroupRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	Body        *CreateMyGroupJSONRequestBody
+}
+
+type CreateMyGroupResponseObject interface {
+	VisitCreateMyGroupResponse(w http.ResponseWriter) error
+}
+
+type CreateMyGroup201JSONResponse externalRef0.Group
+
+func (response CreateMyGroup201JSONResponse) VisitCreateMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyGroup400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response CreateMyGroup400JSONResponse) VisitCreateMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyGroup404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response CreateMyGroup404JSONResponse) VisitCreateMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyGroup409JSONResponse struct {
+	externalRef0.ConflictJSONResponse
+}
+
+func (response CreateMyGroup409JSONResponse) VisitCreateMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type DeleteMyGroupRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	GroupId     externalRef0.GroupId     `json:"groupId"`
+}
+
+type DeleteMyGroupResponseObject interface {
+	VisitDeleteMyGroupResponse(w http.ResponseWriter) error
+}
+
+type DeleteMyGroup204Response struct {
+}
+
+func (response DeleteMyGroup204Response) VisitDeleteMyGroupResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteMyGroup404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response DeleteMyGroup404JSONResponse) VisitDeleteMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMyGroupRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	GroupId     externalRef0.GroupId     `json:"groupId"`
+}
+
+type GetMyGroupResponseObject interface {
+	VisitGetMyGroupResponse(w http.ResponseWriter) error
+}
+
+type GetMyGroup200JSONResponse externalRef0.Group
+
+func (response GetMyGroup200JSONResponse) VisitGetMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMyGroup404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response GetMyGroup404JSONResponse) VisitGetMyGroupResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveMyGroupNodeRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	GroupId     externalRef0.GroupId     `json:"groupId"`
+	NodeId      externalRef0.NodeId      `json:"nodeId"`
+}
+
+type RemoveMyGroupNodeResponseObject interface {
+	VisitRemoveMyGroupNodeResponse(w http.ResponseWriter) error
+}
+
+type RemoveMyGroupNode204Response struct {
+}
+
+func (response RemoveMyGroupNode204Response) VisitRemoveMyGroupNodeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RemoveMyGroupNode404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response RemoveMyGroupNode404JSONResponse) VisitRemoveMyGroupNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyGroupNodeRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	GroupId     externalRef0.GroupId     `json:"groupId"`
+	NodeId      externalRef0.NodeId      `json:"nodeId"`
+}
+
+type AddMyGroupNodeResponseObject interface {
+	VisitAddMyGroupNodeResponse(w http.ResponseWriter) error
+}
+
+type AddMyGroupNode204Response struct {
+}
+
+func (response AddMyGroupNode204Response) VisitAddMyGroupNodeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type AddMyGroupNode404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response AddMyGroupNode404JSONResponse) VisitAddMyGroupNodeResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -2663,6 +6507,22 @@ func (response UpsertMyWorkspaceMember200JSONResponse) VisitUpsertMyWorkspaceMem
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpsertMyWorkspaceMember400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response UpsertMyWorkspaceMember400JSONResponse) VisitUpsertMyWorkspaceMemberResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -2750,6 +6610,7 @@ func (response RemoveMyWorkspaceMember409JSONResponse) VisitRemoveMyWorkspaceMem
 
 type ListMyWorkspaceNodesRequestObject struct {
 	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	Params      ListMyWorkspaceNodesParams
 }
 
 type ListMyWorkspaceNodesResponseObject interface {
@@ -2786,6 +6647,150 @@ func (response ListMyWorkspaceNodes404JSONResponse) VisitListMyWorkspaceNodesRes
 	return err
 }
 
+type RemoveMyWorkspaceNodeRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	NodeId      externalRef0.NodeId      `json:"nodeId"`
+}
+
+type RemoveMyWorkspaceNodeResponseObject interface {
+	VisitRemoveMyWorkspaceNodeResponse(w http.ResponseWriter) error
+}
+
+type RemoveMyWorkspaceNode204Response struct {
+}
+
+func (response RemoveMyWorkspaceNode204Response) VisitRemoveMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RemoveMyWorkspaceNode404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response RemoveMyWorkspaceNode404JSONResponse) VisitRemoveMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMyWorkspaceNodeRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	NodeId      externalRef0.NodeId      `json:"nodeId"`
+}
+
+type GetMyWorkspaceNodeResponseObject interface {
+	VisitGetMyWorkspaceNodeResponse(w http.ResponseWriter) error
+}
+
+type GetMyWorkspaceNode200JSONResponse externalRef0.Node
+
+func (response GetMyWorkspaceNode200JSONResponse) VisitGetMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMyWorkspaceNode404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response GetMyWorkspaceNode404JSONResponse) VisitGetMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyWorkspaceNodeRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	NodeId      externalRef0.NodeId      `json:"nodeId"`
+	Body        *UpdateMyWorkspaceNodeJSONRequestBody
+}
+
+type UpdateMyWorkspaceNodeResponseObject interface {
+	VisitUpdateMyWorkspaceNodeResponse(w http.ResponseWriter) error
+}
+
+type UpdateMyWorkspaceNode200JSONResponse externalRef0.Node
+
+func (response UpdateMyWorkspaceNode200JSONResponse) VisitUpdateMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyWorkspaceNode400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response UpdateMyWorkspaceNode400JSONResponse) VisitUpdateMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyWorkspaceNode404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response UpdateMyWorkspaceNode404JSONResponse) VisitUpdateMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateMyWorkspaceNode409JSONResponse struct {
+	externalRef0.ConflictJSONResponse
+}
+
+func (response UpdateMyWorkspaceNode409JSONResponse) VisitUpdateMyWorkspaceNodeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListMyPoliciesRequestObject struct {
 	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
 }
@@ -2813,6 +6818,61 @@ type ListMyPolicies404JSONResponse struct {
 }
 
 func (response ListMyPolicies404JSONResponse) VisitListMyPoliciesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyPolicyRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	Body        *AddMyPolicyJSONRequestBody
+}
+
+type AddMyPolicyResponseObject interface {
+	VisitAddMyPolicyResponse(w http.ResponseWriter) error
+}
+
+type AddMyPolicy201JSONResponse externalRef0.PolicyStatement
+
+func (response AddMyPolicy201JSONResponse) VisitAddMyPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyPolicy400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response AddMyPolicy400JSONResponse) VisitAddMyPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyPolicy404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response AddMyPolicy404JSONResponse) VisitAddMyPolicyResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -2879,6 +6939,39 @@ func (response ReplaceMyPolicies404JSONResponse) VisitReplaceMyPoliciesResponse(
 	return err
 }
 
+type DeleteMyPolicyRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	PolicyId    externalRef0.Uuid        `json:"policyId"`
+}
+
+type DeleteMyPolicyResponseObject interface {
+	VisitDeleteMyPolicyResponse(w http.ResponseWriter) error
+}
+
+type DeleteMyPolicy204Response struct {
+}
+
+func (response DeleteMyPolicy204Response) VisitDeleteMyPolicyResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteMyPolicy404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response DeleteMyPolicy404JSONResponse) VisitDeleteMyPolicyResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetMyRouteTableRequestObject struct {
 	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
 }
@@ -2906,6 +6999,61 @@ type GetMyRouteTable404JSONResponse struct {
 }
 
 func (response GetMyRouteTable404JSONResponse) VisitGetMyRouteTableResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyRouteRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	Body        *AddMyRouteJSONRequestBody
+}
+
+type AddMyRouteResponseObject interface {
+	VisitAddMyRouteResponse(w http.ResponseWriter) error
+}
+
+type AddMyRoute201JSONResponse externalRef0.Route
+
+func (response AddMyRoute201JSONResponse) VisitAddMyRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyRoute400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response AddMyRoute400JSONResponse) VisitAddMyRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AddMyRoute404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response AddMyRoute404JSONResponse) VisitAddMyRouteResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -2972,6 +7120,39 @@ func (response ReplaceMyRouteTable404JSONResponse) VisitReplaceMyRouteTableRespo
 	return err
 }
 
+type DeleteMyRouteRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	RouteId     externalRef0.Uuid        `json:"routeId"`
+}
+
+type DeleteMyRouteResponseObject interface {
+	VisitDeleteMyRouteResponse(w http.ResponseWriter) error
+}
+
+type DeleteMyRoute204Response struct {
+}
+
+func (response DeleteMyRoute204Response) VisitDeleteMyRouteResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type DeleteMyRoute404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response DeleteMyRoute404JSONResponse) VisitDeleteMyRouteResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListMyServicesRequestObject struct {
 	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
 }
@@ -3010,6 +7191,148 @@ func (response ListMyServices404JSONResponse) VisitListMyServicesResponse(w http
 	return err
 }
 
+type ListMyTokensRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+}
+
+type ListMyTokensResponseObject interface {
+	VisitListMyTokensResponse(w http.ResponseWriter) error
+}
+
+type ListMyTokens200JSONResponse []externalRef0.Token
+
+func (response ListMyTokens200JSONResponse) VisitListMyTokensResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListMyTokens404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response ListMyTokens404JSONResponse) VisitListMyTokensResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyTokenRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	Body        *CreateMyTokenJSONRequestBody
+}
+
+type CreateMyTokenResponseObject interface {
+	VisitCreateMyTokenResponse(w http.ResponseWriter) error
+}
+
+type CreateMyToken201JSONResponse externalRef0.TokenCreated
+
+func (response CreateMyToken201JSONResponse) VisitCreateMyTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyToken400JSONResponse struct {
+	externalRef0.BadRequestJSONResponse
+}
+
+func (response CreateMyToken400JSONResponse) VisitCreateMyTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyToken404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response CreateMyToken404JSONResponse) VisitCreateMyTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateMyToken409JSONResponse struct {
+	externalRef0.ConflictJSONResponse
+}
+
+func (response CreateMyToken409JSONResponse) VisitCreateMyTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeMyTokenRequestObject struct {
+	WorkspaceId externalRef0.WorkspaceId `json:"workspaceId"`
+	TokenId     externalRef0.Uuid        `json:"tokenId"`
+}
+
+type RevokeMyTokenResponseObject interface {
+	VisitRevokeMyTokenResponse(w http.ResponseWriter) error
+}
+
+type RevokeMyToken204Response struct {
+}
+
+func (response RevokeMyToken204Response) VisitRevokeMyTokenResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeMyToken404JSONResponse struct {
+	externalRef0.NotFoundJSONResponse
+}
+
+func (response RevokeMyToken404JSONResponse) VisitRevokeMyTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 // StrictServerInterface represents all server handlers.
 type StrictServerInterface interface {
 	// ListMyWorkspaces 列出当前用户的 workspace
@@ -3018,6 +7341,24 @@ type StrictServerInterface interface {
 	// GetMyWorkspace 查看自己有权限的 workspace
 	// (GET /workspaces/{workspaceId})
 	GetMyWorkspace(ctx context.Context, request GetMyWorkspaceRequestObject) (GetMyWorkspaceResponseObject, error)
+	// ListMyGroups 列出组
+	// (GET /workspaces/{workspaceId}/groups)
+	ListMyGroups(ctx context.Context, request ListMyGroupsRequestObject) (ListMyGroupsResponseObject, error)
+	// CreateMyGroup 创建组
+	// (POST /workspaces/{workspaceId}/groups)
+	CreateMyGroup(ctx context.Context, request CreateMyGroupRequestObject) (CreateMyGroupResponseObject, error)
+	// DeleteMyGroup 删除组
+	// (DELETE /workspaces/{workspaceId}/groups/{groupId})
+	DeleteMyGroup(ctx context.Context, request DeleteMyGroupRequestObject) (DeleteMyGroupResponseObject, error)
+	// GetMyGroup 查看组
+	// (GET /workspaces/{workspaceId}/groups/{groupId})
+	GetMyGroup(ctx context.Context, request GetMyGroupRequestObject) (GetMyGroupResponseObject, error)
+	// RemoveMyGroupNode 把 node 移出组
+	// (DELETE /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId})
+	RemoveMyGroupNode(ctx context.Context, request RemoveMyGroupNodeRequestObject) (RemoveMyGroupNodeResponseObject, error)
+	// AddMyGroupNode 把 node 加入组
+	// (PUT /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId})
+	AddMyGroupNode(ctx context.Context, request AddMyGroupNodeRequestObject) (AddMyGroupNodeResponseObject, error)
 	// ListMyWorkspaceMembers 查看 workspace 成员
 	// (GET /workspaces/{workspaceId}/members)
 	ListMyWorkspaceMembers(ctx context.Context, request ListMyWorkspaceMembersRequestObject) (ListMyWorkspaceMembersResponseObject, error)
@@ -3030,21 +7371,51 @@ type StrictServerInterface interface {
 	// ListMyWorkspaceNodes 查看 workspace 节点目录
 	// (GET /workspaces/{workspaceId}/nodes)
 	ListMyWorkspaceNodes(ctx context.Context, request ListMyWorkspaceNodesRequestObject) (ListMyWorkspaceNodesResponseObject, error)
+	// RemoveMyWorkspaceNode 移除节点
+	// (DELETE /workspaces/{workspaceId}/nodes/{nodeId})
+	RemoveMyWorkspaceNode(ctx context.Context, request RemoveMyWorkspaceNodeRequestObject) (RemoveMyWorkspaceNodeResponseObject, error)
+	// GetMyWorkspaceNode 查看节点详情
+	// (GET /workspaces/{workspaceId}/nodes/{nodeId})
+	GetMyWorkspaceNode(ctx context.Context, request GetMyWorkspaceNodeRequestObject) (GetMyWorkspaceNodeResponseObject, error)
+	// UpdateMyWorkspaceNode 改名或调整节点角色上限
+	// (PATCH /workspaces/{workspaceId}/nodes/{nodeId})
+	UpdateMyWorkspaceNode(ctx context.Context, request UpdateMyWorkspaceNodeRequestObject) (UpdateMyWorkspaceNodeResponseObject, error)
 	// ListMyPolicies 查看 workspace 策略
 	// (GET /workspaces/{workspaceId}/policies)
 	ListMyPolicies(ctx context.Context, request ListMyPoliciesRequestObject) (ListMyPoliciesResponseObject, error)
+	// AddMyPolicy 追加一条策略语句
+	// (POST /workspaces/{workspaceId}/policies)
+	AddMyPolicy(ctx context.Context, request AddMyPolicyRequestObject) (AddMyPolicyResponseObject, error)
 	// ReplaceMyPolicies 替换 workspace 策略
 	// (PUT /workspaces/{workspaceId}/policies)
 	ReplaceMyPolicies(ctx context.Context, request ReplaceMyPoliciesRequestObject) (ReplaceMyPoliciesResponseObject, error)
+	// DeleteMyPolicy 删除一条策略语句
+	// (DELETE /workspaces/{workspaceId}/policies/{policyId})
+	DeleteMyPolicy(ctx context.Context, request DeleteMyPolicyRequestObject) (DeleteMyPolicyResponseObject, error)
 	// GetMyRouteTable 查看 workspace 路由表
 	// (GET /workspaces/{workspaceId}/routes)
 	GetMyRouteTable(ctx context.Context, request GetMyRouteTableRequestObject) (GetMyRouteTableResponseObject, error)
+	// AddMyRoute 追加一条路由
+	// (POST /workspaces/{workspaceId}/routes)
+	AddMyRoute(ctx context.Context, request AddMyRouteRequestObject) (AddMyRouteResponseObject, error)
 	// ReplaceMyRouteTable 替换 workspace 路由表
 	// (PUT /workspaces/{workspaceId}/routes)
 	ReplaceMyRouteTable(ctx context.Context, request ReplaceMyRouteTableRequestObject) (ReplaceMyRouteTableResponseObject, error)
+	// DeleteMyRoute 删除一条路由
+	// (DELETE /workspaces/{workspaceId}/routes/{routeId})
+	DeleteMyRoute(ctx context.Context, request DeleteMyRouteRequestObject) (DeleteMyRouteResponseObject, error)
 	// ListMyServices 查看 workspace 服务
 	// (GET /workspaces/{workspaceId}/services)
 	ListMyServices(ctx context.Context, request ListMyServicesRequestObject) (ListMyServicesResponseObject, error)
+	// ListMyTokens 列出未使用的加入令牌
+	// (GET /workspaces/{workspaceId}/tokens)
+	ListMyTokens(ctx context.Context, request ListMyTokensRequestObject) (ListMyTokensResponseObject, error)
+	// CreateMyToken 签发一次性加入令牌
+	// (POST /workspaces/{workspaceId}/tokens)
+	CreateMyToken(ctx context.Context, request CreateMyTokenRequestObject) (CreateMyTokenResponseObject, error)
+	// RevokeMyToken 作废未使用的令牌
+	// (DELETE /workspaces/{workspaceId}/tokens/{tokenId})
+	RevokeMyToken(ctx context.Context, request RevokeMyTokenRequestObject) (RevokeMyTokenResponseObject, error)
 }
 
 type StrictHandlerFunc func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error)
@@ -3129,6 +7500,175 @@ func (sh *strictHandler) GetMyWorkspace(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMyWorkspaceResponseObject); ok {
 		if err := validResponse.VisitGetMyWorkspaceResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListMyGroups operation middleware
+func (sh *strictHandler) ListMyGroups(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request ListMyGroupsRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListMyGroups(ctx, request.(ListMyGroupsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMyGroups")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListMyGroupsResponseObject); ok {
+		if err := validResponse.VisitListMyGroupsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMyGroup operation middleware
+func (sh *strictHandler) CreateMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request CreateMyGroupRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body CreateMyGroupJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateMyGroup(ctx, request.(CreateMyGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMyGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateMyGroupResponseObject); ok {
+		if err := validResponse.VisitCreateMyGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// DeleteMyGroup operation middleware
+func (sh *strictHandler) DeleteMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId) {
+	var request DeleteMyGroupRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.GroupId = groupId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteMyGroup(ctx, request.(DeleteMyGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteMyGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteMyGroupResponseObject); ok {
+		if err := validResponse.VisitDeleteMyGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMyGroup operation middleware
+func (sh *strictHandler) GetMyGroup(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId) {
+	var request GetMyGroupRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.GroupId = groupId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMyGroup(ctx, request.(GetMyGroupRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMyGroup")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMyGroupResponseObject); ok {
+		if err := validResponse.VisitGetMyGroupResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemoveMyGroupNode operation middleware
+func (sh *strictHandler) RemoveMyGroupNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId) {
+	var request RemoveMyGroupNodeRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.GroupId = groupId
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RemoveMyGroupNode(ctx, request.(RemoveMyGroupNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemoveMyGroupNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RemoveMyGroupNodeResponseObject); ok {
+		if err := validResponse.VisitRemoveMyGroupNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AddMyGroupNode operation middleware
+func (sh *strictHandler) AddMyGroupNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, groupId externalRef0.GroupId, nodeId externalRef0.NodeId) {
+	var request AddMyGroupNodeRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.GroupId = groupId
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AddMyGroupNode(ctx, request.(AddMyGroupNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AddMyGroupNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AddMyGroupNodeResponseObject); ok {
+		if err := validResponse.VisitAddMyGroupNodeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3223,10 +7763,11 @@ func (sh *strictHandler) RemoveMyWorkspaceMember(w http.ResponseWriter, r *http.
 }
 
 // ListMyWorkspaceNodes operation middleware
-func (sh *strictHandler) ListMyWorkspaceNodes(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+func (sh *strictHandler) ListMyWorkspaceNodes(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, params ListMyWorkspaceNodesParams) {
 	var request ListMyWorkspaceNodesRequestObject
 
 	request.WorkspaceId = workspaceId
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
 		return sh.ssi.ListMyWorkspaceNodes(ctx, request.(ListMyWorkspaceNodesRequestObject))
@@ -3241,6 +7782,94 @@ func (sh *strictHandler) ListMyWorkspaceNodes(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListMyWorkspaceNodesResponseObject); ok {
 		if err := validResponse.VisitListMyWorkspaceNodesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemoveMyWorkspaceNode operation middleware
+func (sh *strictHandler) RemoveMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId) {
+	var request RemoveMyWorkspaceNodeRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RemoveMyWorkspaceNode(ctx, request.(RemoveMyWorkspaceNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemoveMyWorkspaceNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RemoveMyWorkspaceNodeResponseObject); ok {
+		if err := validResponse.VisitRemoveMyWorkspaceNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMyWorkspaceNode operation middleware
+func (sh *strictHandler) GetMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId) {
+	var request GetMyWorkspaceNodeRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMyWorkspaceNode(ctx, request.(GetMyWorkspaceNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMyWorkspaceNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMyWorkspaceNodeResponseObject); ok {
+		if err := validResponse.VisitGetMyWorkspaceNodeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateMyWorkspaceNode operation middleware
+func (sh *strictHandler) UpdateMyWorkspaceNode(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, nodeId externalRef0.NodeId) {
+	var request UpdateMyWorkspaceNodeRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.NodeId = nodeId
+
+	var body UpdateMyWorkspaceNodeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.UpdateMyWorkspaceNode(ctx, request.(UpdateMyWorkspaceNodeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateMyWorkspaceNode")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateMyWorkspaceNodeResponseObject); ok {
+		if err := validResponse.VisitUpdateMyWorkspaceNodeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3267,6 +7896,39 @@ func (sh *strictHandler) ListMyPolicies(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListMyPoliciesResponseObject); ok {
 		if err := validResponse.VisitListMyPoliciesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AddMyPolicy operation middleware
+func (sh *strictHandler) AddMyPolicy(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request AddMyPolicyRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body AddMyPolicyJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AddMyPolicy(ctx, request.(AddMyPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AddMyPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AddMyPolicyResponseObject); ok {
+		if err := validResponse.VisitAddMyPolicyResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3307,6 +7969,33 @@ func (sh *strictHandler) ReplaceMyPolicies(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// DeleteMyPolicy operation middleware
+func (sh *strictHandler) DeleteMyPolicy(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, policyId externalRef0.Uuid) {
+	var request DeleteMyPolicyRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.PolicyId = policyId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteMyPolicy(ctx, request.(DeleteMyPolicyRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteMyPolicy")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteMyPolicyResponseObject); ok {
+		if err := validResponse.VisitDeleteMyPolicyResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // GetMyRouteTable operation middleware
 func (sh *strictHandler) GetMyRouteTable(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
 	var request GetMyRouteTableRequestObject
@@ -3326,6 +8015,39 @@ func (sh *strictHandler) GetMyRouteTable(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMyRouteTableResponseObject); ok {
 		if err := validResponse.VisitGetMyRouteTableResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AddMyRoute operation middleware
+func (sh *strictHandler) AddMyRoute(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request AddMyRouteRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body AddMyRouteJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AddMyRoute(ctx, request.(AddMyRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AddMyRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AddMyRouteResponseObject); ok {
+		if err := validResponse.VisitAddMyRouteResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -3366,6 +8088,33 @@ func (sh *strictHandler) ReplaceMyRouteTable(w http.ResponseWriter, r *http.Requ
 	}
 }
 
+// DeleteMyRoute operation middleware
+func (sh *strictHandler) DeleteMyRoute(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, routeId externalRef0.Uuid) {
+	var request DeleteMyRouteRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.RouteId = routeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.DeleteMyRoute(ctx, request.(DeleteMyRouteRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "DeleteMyRoute")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(DeleteMyRouteResponseObject); ok {
+		if err := validResponse.VisitDeleteMyRouteResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // ListMyServices operation middleware
 func (sh *strictHandler) ListMyServices(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
 	var request ListMyServicesRequestObject
@@ -3392,97 +8141,202 @@ func (sh *strictHandler) ListMyServices(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
+// ListMyTokens operation middleware
+func (sh *strictHandler) ListMyTokens(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request ListMyTokensRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListMyTokens(ctx, request.(ListMyTokensRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListMyTokens")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListMyTokensResponseObject); ok {
+		if err := validResponse.VisitListMyTokensResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateMyToken operation middleware
+func (sh *strictHandler) CreateMyToken(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId) {
+	var request CreateMyTokenRequestObject
+
+	request.WorkspaceId = workspaceId
+
+	var body CreateMyTokenJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateMyToken(ctx, request.(CreateMyTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateMyToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateMyTokenResponseObject); ok {
+		if err := validResponse.VisitCreateMyTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeMyToken operation middleware
+func (sh *strictHandler) RevokeMyToken(w http.ResponseWriter, r *http.Request, workspaceId externalRef0.WorkspaceId, tokenId externalRef0.Uuid) {
+	var request RevokeMyTokenRequestObject
+
+	request.WorkspaceId = workspaceId
+	request.TokenId = tokenId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RevokeMyToken(ctx, request.(RevokeMyTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeMyToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeMyTokenResponseObject); ok {
+		if err := validResponse.VisitRevokeMyTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // Base64 encoded, compressed with deflate, json marshaled OpenAPI spec.
 // Stored as a slice of fixed-width chunks rather than one concatenated
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"j4SUsCTIHmLU+/v/fwA=",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

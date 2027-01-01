@@ -62,7 +62,7 @@ func TestTUNEndToEnd(t *testing.T) {
       - { public_key: "*", action: allow, proto: tls, domains: [{ kind: domain, value: web.campus.test }] }
 `)
 	proto := []adminapi.Proto{"tls"}
-	if r, err := s.admin.AddRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "workspace", Proto: &proto, Domains: []adminapi.Match{{Kind: "domain", Value: "web.campus.test"}}, To: "dorm"}); err != nil || r.StatusCode() != 201 {
+	if r, err := s.ws.AddMyRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "workspace", Proto: &proto, Domains: []adminapi.Match{{Kind: "domain", Value: "web.campus.test"}}, To: "dorm"}); err != nil || r.StatusCode() != 201 {
 		t.Fatalf("add route: %v %s", err, r.Body)
 	}
 

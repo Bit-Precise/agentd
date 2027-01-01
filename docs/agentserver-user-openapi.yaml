@@ -1,20 +1,21 @@
 openapi: 3.0.3
 info:
-  title: agentserver user API
+  title: agentserver workspace API
   version: v1
   description: |
-    面向普通 Web 用户的 workspace API。它与 instance admin API 使用不同的 URL 前缀、Bearer 凭据和 OpenAPI 文档。
+    面向 Workspace 用户的独立 API，挂载在 `/api/v1/workspaces` 前缀下，与 `/api/v1/admin`（instance admin API）
+    和 `/api/v1/join`（agentd 机器发现 API）完全隔离，互不共用路由前缀和 Handler。
 
-    - 基础地址是 `/api/v1`；OIDC provider 返回的 `(provider_id, subject)` 先映射到 instance User，再按 user_id 查 membership。
-    - `GET /workspaces` 只返回当前用户有 membership 的 workspace。
-    - 所有 workspace 资源都按 owner / maintainer / member 授权；bootstrap AdminToken 只用于 instance admin surface，OIDC instance admin 显式进入 workspace mode 后按自己的 membership 访问；资源不存在和当前用户无权访问都返回 404，避免泄露资源存在性，
-      instance-wide resources 仍需要使用 `docs/agentserver-openapi.yaml` 的 `/api/v1/admin`。
+    - OIDC 登录后按 `workspace_members` 表的 `owner` / `maintainer` / `member` 角色鉴权；
+    - `GET /api/v1/workspaces` 仅返回当前用户所属的 workspace；
+    - 无权访问或不存在的资源统一返回 404，不泄露资源存在性；
+    - 涵盖完整的 workspace 内运行配置：`members`、`tokens`、`nodes`、`groups`、`routes`、`policies`、`services`。
 servers:
   - url: http://127.0.0.1:7800/api/v1
-    description: 本机 Web 用户端点（默认）
+    description: 本机 Workspace 用户端点（默认）
 security:
   - UserBearer: []
-x-api-surface: user
+x-api-surface: workspace
 x-admin-counterpart: docs/agentserver-openapi.yaml
 x-error-policy:
   resource_existence: denied_or_missing_returns_404
@@ -22,19 +23,19 @@ tags:
   - name: workspaces
     description: 当前用户有 membership 的 workspace
   - name: members
-    description: workspace Web 用户成员；只有 owner 可改角色
+    description: workspace Web 用户成员（仅 owner 可增删改角色）
+  - name: tokens
+    description: 一次性节点加入令牌（owner / maintainer 可签发与作废）
   - name: nodes
-    description: workspace 节点目录
+    description: workspace 节点目录（owner / maintainer 可改名、调角色上限或移除）
+  - name: groups
+    description: 节点分组与组密钥（owner / maintainer 可管理）
   - name: routes
-    description: workspace 路由表
+    description: workspace 路由表（owner / maintainer 可编辑）
   - name: policies
-    description: workspace 中央策略
+    description: workspace 中央策略（owner / maintainer 可编辑）
   - name: services
-    description: workspace 已注册服务
-  - name: certs
-    description: workspace 通配证书状态
-  - name: audit
-    description: 当前用户有权限的 workspace 写入审计记录
+    description: workspace 已注册服务（只读）
 
 paths:
   /workspaces:
@@ -47,7 +48,7 @@ paths:
         roles: [owner, maintainer, member]
         visibility: memberships_only
       summary: 列出当前用户的 workspace
-      description: 只返回当前 bearer principal 在 `workspace_members` 中有角色的 workspace。
+      description: 只返回当前 principal 在 `workspace_members` 中有角色的 workspace。
       responses:
         "200":
           description: OK
@@ -116,6 +117,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/WorkspaceMember" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
         "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
         "409": { $ref: "./agentserver-openapi.yaml#/components/responses/Conflict" }
 
@@ -141,6 +143,73 @@ paths:
         "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
         "409": { $ref: "./agentserver-openapi.yaml#/components/responses/Conflict" }
 
+  /workspaces/{workspaceId}/tokens:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+    get:
+      tags: [tokens]
+      operationId: listMyTokens
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 列出未使用的加入令牌
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "./agentserver-openapi.yaml#/components/schemas/Token" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    post:
+      tags: [tokens]
+      operationId: createMyToken
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 签发一次性加入令牌
+      description: |
+        签发一次性 join token，明文仅本次返回。agentd 使用 `agentd join --server <url> <token>`
+        先向 `GET /api/v1/join/candidates` 探测最优 relay 再完成加入。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/TokenCreate" }
+      responses:
+        "201":
+          description: 已签发
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/TokenCreated" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+        "409": { $ref: "./agentserver-openapi.yaml#/components/responses/Conflict" }
+
+  /workspaces/{workspaceId}/tokens/{tokenId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - name: tokenId
+        in: path
+        required: true
+        schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Uuid" }
+    delete:
+      tags: [tokens]
+      operationId: revokeMyToken
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 作废未使用的令牌
+      responses:
+        "204": { description: 已作废 }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
   /workspaces/{workspaceId}/nodes:
     parameters:
       - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
@@ -152,6 +221,11 @@ paths:
         scope: workspace_membership
         roles: [owner, maintainer, member]
       summary: 查看 workspace 节点目录
+      parameters:
+        - name: online
+          in: query
+          description: 只列在线或只列离线
+          schema: { type: boolean }
       responses:
         "200":
           description: OK
@@ -160,6 +234,167 @@ paths:
               schema:
                 type: array
                 items: { $ref: "./agentserver-openapi.yaml#/components/schemas/Node" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
+  /workspaces/{workspaceId}/nodes/{nodeId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/NodeId"
+    get:
+      tags: [nodes]
+      operationId: getMyWorkspaceNode
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer, member]
+      summary: 查看节点详情
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Node" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    patch:
+      tags: [nodes]
+      operationId: updateMyWorkspaceNode
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 改名或调整节点角色上限
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/NodePatch" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Node" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+        "409": { $ref: "./agentserver-openapi.yaml#/components/responses/Conflict" }
+    delete:
+      tags: [nodes]
+      operationId: removeMyWorkspaceNode
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 移除节点
+      responses:
+        "204": { description: 已移除 }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
+  /workspaces/{workspaceId}/groups:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+    get:
+      tags: [groups]
+      operationId: listMyGroups
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer, member]
+      summary: 列出组
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "./agentserver-openapi.yaml#/components/schemas/Group" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    post:
+      tags: [groups]
+      operationId: createMyGroup
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 创建组
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/GroupCreate" }
+      responses:
+        "201":
+          description: 已创建
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Group" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+        "409": { $ref: "./agentserver-openapi.yaml#/components/responses/Conflict" }
+
+  /workspaces/{workspaceId}/groups/{groupId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/GroupId"
+    get:
+      tags: [groups]
+      operationId: getMyGroup
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer, member]
+      summary: 查看组
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Group" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    delete:
+      tags: [groups]
+      operationId: deleteMyGroup
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 删除组
+      responses:
+        "204": { description: 已删除 }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
+  /workspaces/{workspaceId}/groups/{groupId}/nodes/{nodeId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/GroupId"
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/NodeId"
+    put:
+      tags: [groups]
+      operationId: addMyGroupNode
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 把 node 加入组
+      responses:
+        "204": { description: 已加入 }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    delete:
+      tags: [groups]
+      operationId: removeMyGroupNode
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 把 node 移出组
+      responses:
+        "204": { description: 已移出 }
         "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
 
   /workspaces/{workspaceId}/routes:
@@ -201,6 +436,48 @@ paths:
             application/json:
               schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/RouteTable" }
         "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    post:
+      tags: [routes]
+      operationId: addMyRoute
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 追加一条路由
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/RouteWrite" }
+      responses:
+        "201":
+          description: 已追加
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Route" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
+  /workspaces/{workspaceId}/routes/{routeId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - name: routeId
+        in: path
+        required: true
+        schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Uuid" }
+    delete:
+      tags: [routes]
+      operationId: deleteMyRoute
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 删除一条路由
+      responses:
+        "204": { description: 已删除 }
         "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
 
   /workspaces/{workspaceId}/policies:
@@ -249,6 +526,48 @@ paths:
                 items: { $ref: "./agentserver-openapi.yaml#/components/schemas/PolicyStatement" }
         "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
         "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+    post:
+      tags: [policies]
+      operationId: addMyPolicy
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 追加一条策略语句
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/PolicyStatementWrite" }
+      responses:
+        "201":
+          description: 已追加
+          content:
+            application/json:
+              schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/PolicyStatement" }
+        "400": { $ref: "./agentserver-openapi.yaml#/components/responses/BadRequest" }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
+
+  /workspaces/{workspaceId}/policies/{policyId}:
+    parameters:
+      - $ref: "./agentserver-openapi.yaml#/components/parameters/WorkspaceId"
+      - name: policyId
+        in: path
+        required: true
+        schema: { $ref: "./agentserver-openapi.yaml#/components/schemas/Uuid" }
+    delete:
+      tags: [policies]
+      operationId: deleteMyPolicy
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: workspace_membership
+        roles: [owner, maintainer]
+      summary: 删除一条策略语句
+      responses:
+        "204": { description: 已删除 }
+        "404": { $ref: "./agentserver-openapi.yaml#/components/responses/NotFound" }
 
   /workspaces/{workspaceId}/services:
     parameters:
@@ -277,4 +596,4 @@ components:
       type: http
       scheme: bearer
       bearerFormat: OIDC
-      description: OIDC 登录后由 agentserver user surface 校验的 bearer token。
+      description: OIDC 登录后由 agentserver workspace surface 校验的 bearer token 或 session cookie。

@@ -1,12 +1,15 @@
-// Renders the console against a fake admin API and walks every resource the
-// generator derived from the OpenAPI document.
+// Renders the console against fake admin (/api/v1/admin/*) and workspace
+// (/api/v1/workspaces/*) APIs and walks every generated resource on both surfaces.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { App } from "./App";
 import { meta } from "./api/meta.gen";
+import { userMeta } from "./api/user-meta.gen";
 
 const key = "A".repeat(2603);
+const wsID = "11111111-1111-4111-8111-111111111111";
 const fixtures: Record<string, unknown> = {
+  // Instance admin API (/api/v1/admin/*)
   "GET /api/v1/admin/instance": { domains: [{ name: "agentsrv.test", default: true }], dns_providers: [], certificate_issuers: [], auth_providers: [], rbac: { audiences: ["web_user", "agentd", "relay"], instance_roles: ["instance_admin"], workspace_roles: ["owner", "maintainer", "member"] } },
   "GET /api/v1/admin/domains": [{ name: "agentsrv.test", default: true }],
   "GET /api/v1/admin/dns-providers": [],
@@ -17,18 +20,20 @@ const fixtures: Record<string, unknown> = {
   "GET /api/v1/admin/server": { version: "test", public_key: key, domain: "agentsrv.test", protocol: { major: 1, min: 1, max: 1 } },
   "GET /api/v1/admin/status": { workspaces: 1, nodes_total: 2, nodes_online: 1, relays_registered: 1, relays_connected: 1, certs_pending: 0, uptime_seconds: 3700 },
   "GET /api/v1/admin/workspaces": [{ name: "home", base_domain: "home.agentsrv.test", relay: "relay-1", public_key: key, created_at: "2026-11-09T10:00:00Z", members: 2, cert: { state: "ready", domain: "*.home.agentsrv.test", workspace: "home" } }],
-  "GET /api/v1/admin/workspaces/home/tokens": [{ id: "t1", name: "laptop", roles: ["ingress"], created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
   "GET /api/v1/admin/workspaces/home/members": [{ subject: "corp|alice", role: "owner", created_at: "2026-11-09T10:00:00Z", updated_at: "2026-11-09T10:00:00Z" }],
-  "GET /api/v1/admin/workspaces/home/nodes": [{ name: "laptop", public_key: key, online: true, role_caps: ["ingress", "submitter"], joined_at: "2026-11-09T10:00:00Z" }],
-  "GET /api/v1/admin/workspaces/home/groups": [{ name: "pc", public_key: key, members: ["laptop"] }],
-  "GET /api/v1/admin/workspaces/home/routes": { version: 3, default: "direct", routes: [{ id: "r1", from: "workspace", proto: ["tls"], domains: [{ kind: "suffix", value: "example.com" }], to: "dorm" }] },
-  "GET /api/v1/admin/workspaces/home/policies": [{ id: "p1", subjects: ["group:pc"], allow: [{ exec: "office", argv: ["git", "status"] }] }],
-  "GET /api/v1/admin/workspaces/home/services": [{ name: "nas", fqdn: "nas.home.agentsrv.test", proto: "http", node: "homepc", state: "ready", public: false }],
-  "GET /api/v1/admin/workspaces/home/certs": [{ workspace: "home", domain: "*.home.agentsrv.test", state: "ready", issuer: "selfsigned" }],
   "GET /api/v1/admin/relays": [{ name: "relay-1", url: "https://relay-1.agentsrv.test", public_key: key, connected: true }],
   "GET /api/v1/admin/relays/tokens": [{ id: "rt1", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
-  "POST /api/v1/admin/workspaces/home/tokens": { id: "t2", name: "dorm", roles: [], status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z", join_token: "abc123secretToken" },
-  "GET /api/v1/workspaces": [{ id: "11111111-1111-4111-8111-111111111111", name: "home", domain_id: "22222222-2222-4222-8222-222222222222", base_domain: "home.agentsrv.test", public_key: key, status: "active", created_at: "2026-11-09T10:00:00Z" }],
+
+  // Workspace user API (/api/v1/workspaces/*)
+  "GET /api/v1/workspaces": [{ id: wsID, name: "home", domain_id: "22222222-2222-4222-8222-222222222222", base_domain: "home.agentsrv.test", public_key: key, status: "active", created_at: "2026-11-09T10:00:00Z" }],
+  [`GET /api/v1/workspaces/${wsID}/tokens`]: [{ id: "t1", name: "laptop", roles: ["ingress"], created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
+  [`POST /api/v1/workspaces/${wsID}/tokens`]: { id: "t2", name: "dorm", roles: [], status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z", join_token: "abc123secretToken" },
+  [`GET /api/v1/workspaces/${wsID}/members`]: [{ subject: "corp|alice", role: "owner", created_at: "2026-11-09T10:00:00Z", updated_at: "2026-11-09T10:00:00Z" }],
+  [`GET /api/v1/workspaces/${wsID}/nodes`]: [{ name: "laptop", public_key: key, online: true, role_caps: ["ingress", "submitter"], joined_at: "2026-11-09T10:00:00Z" }],
+  [`GET /api/v1/workspaces/${wsID}/groups`]: [{ name: "pc", public_key: key, members: ["laptop"] }],
+  [`GET /api/v1/workspaces/${wsID}/routes`]: { version: 3, default: "direct", routes: [{ id: "r1", from: "workspace", proto: ["tls"], domains: [{ kind: "suffix", value: "example.com" }], to: "dorm" }] },
+  [`GET /api/v1/workspaces/${wsID}/policies`]: [{ id: "p1", subjects: ["group:pc"], allow: [{ exec: "office", argv: ["git", "status"] }] }],
+  [`GET /api/v1/workspaces/${wsID}/services`]: [{ name: "nas", fqdn: "nas.home.agentsrv.test", proto: "http", node: "homepc", state: "ready", public: false }],
 };
 
 let calls: { method: string; url: string; body: string; auth: string | null }[] = [];
@@ -48,9 +53,6 @@ beforeEach(() => {
     }
     if (url.pathname === "/auth/config") return new Response(JSON.stringify({ oidc_enabled: false }), { status: 200, headers: { "Content-Type": "application/json" } });
     calls.push({ method, url: url.pathname, body: method === "GET" ? "" : request ? await request.clone().text() : "", auth: request?.headers.get("Authorization") || null });
-    // New OpenAPI resources such as audit events do not need a populated row
-    // for this generic console smoke test; return an empty collection so the
-    // generated view can still be exercised.
     if (!(k in fixtures)) return new Response(JSON.stringify(k.includes("/audit/events") ? { items: [] } : []), { status: 200, headers: { "Content-Type": "application/json" } });
     return new Response(JSON.stringify(fixtures[k]), { status: method === "POST" ? 201 : 200, headers: { "Content-Type": "application/json" } });
   });
@@ -87,21 +89,31 @@ describe("console", () => {
     expect(calls.some((call) => call.url.startsWith("/api/v1/") && !call.url.startsWith("/api/v1/admin/"))).toBe(false);
   });
 
-  it("renders the user workspace index at /workspaces", async () => {
+  it("renders the user workspace index and all workspace resources on /api/v1/workspaces/*", async () => {
     localStorage.removeItem("agentd.adminToken");
     history.replaceState({}, "", "/workspaces");
     render(<App />);
     await screen.findByRole("heading", { name: "workspaces" });
     expect((await screen.findAllByText("home")).length).toBeGreaterThan(0);
     expect(location.pathname).toBe("/workspaces");
+
+    const expectText: Record<string, string> = {
+      workspaces: "home.agentsrv.test", members: "corp|alice", tokens: "t1", nodes: "laptop", groups: "pc", routes: "suffix:example.com", policies: "p1", services: "nas.home.agentsrv.test",
+    };
+    for (const r of userMeta.resources) {
+      history.pushState({}, "", r.scope === "workspace" ? `/workspaces/${wsID}/${r.key}` : "/workspaces");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await screen.findByRole("heading", { name: r.label });
+      await screen.findAllByText(expectText[r.key] ?? "nothing here yet", { exact: false });
+    }
+    expect(calls.every((call) => call.url.startsWith("/api/v1/workspaces"))).toBe(true);
   });
 
-  it("renders every generated resource", async () => {
+  it("renders every generated instance admin resource on /api/v1/admin/*", async () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Overview" });
     const expectText: Record<string, string> = {
-      domains: "agentsrv.test", "dns-providers": "nothing here yet", "certificate-issuers": "letsencrypt", "auth-providers": "corp", users: "corp|alice", certificates: "workspace:home", server: "test", workspaces: "home.agentsrv.test", tokens: "t1", members: "corp|alice", nodes: "laptop", groups: "pc", routes: "suffix:example.com", policies: "p1",
-      services: "nas.home.agentsrv.test", certs: "selfsigned", relays: "relay-1", "relays-tokens": "rt1",
+      domains: "agentsrv.test", "dns-providers": "nothing here yet", "certificate-issuers": "letsencrypt", "auth-providers": "corp", users: "corp|alice", certificates: "workspace:home", server: "test", workspaces: "home.agentsrv.test", members: "corp|alice", relays: "relay-1", "relays-tokens": "rt1",
     };
     for (const r of meta.resources) {
       history.pushState({}, "", r.scope === "workspace" ? `/admin/${r.key}/home` : `/admin/${r.key}`);
@@ -109,10 +121,12 @@ describe("console", () => {
       await screen.findByRole("heading", { name: r.label });
       await screen.findAllByText(expectText[r.key] ?? "nothing here yet", { exact: false });
     }
+    expect(calls.every((call) => call.url.startsWith("/api/v1/admin/"))).toBe(true);
   });
 
-  it("creates a join token from the generated form and shows the join command once", async () => {
-    history.pushState({}, "", "/admin/tokens/home");
+  it("creates a join token from the workspace surface and shows the join command once", async () => {
+    localStorage.removeItem("agentd.adminToken");
+    history.pushState({}, "", `/workspaces/${wsID}/tokens`);
     render(<App />);
     await screen.findByText("t1");
     fireEvent.click(screen.getByText("New"));
@@ -121,11 +135,13 @@ describe("console", () => {
     fireEvent.click(screen.getByText("Submit"));
     await screen.findByText(/agentd join --server .* abc123secretToken/);
     const post = calls.find((c) => c.method === "POST");
+    expect(post?.url).toBe(`/api/v1/workspaces/${wsID}/tokens`);
     expect(JSON.parse(post!.body)).toEqual({ name: "dorm" });
   });
 
-  it("renders string fields of nested policy targets as inputs", async () => {
-    history.pushState({}, "", "/admin/policies/home");
+  it("renders string fields of nested policy targets as inputs on the workspace surface", async () => {
+    localStorage.removeItem("agentd.adminToken");
+    history.pushState({}, "", `/workspaces/${wsID}/policies`);
     render(<App />);
     await screen.findByText("p1");
     fireEvent.click(screen.getByText("New"));

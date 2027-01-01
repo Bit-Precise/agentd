@@ -19,6 +19,7 @@ import (
 	"agentd/internal/identity"
 	"agentd/internal/pgtest"
 	"agentd/internal/store"
+	"agentd/internal/userapi"
 )
 
 const testAdminToken = "test-admin-token-0123456789"
@@ -89,8 +90,18 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 	if w.JSON201.BaseDomain != "home.agentsrv.test" {
 		t.Fatalf("base domain: %s", w.JSON201.BaseDomain)
 	}
+	if m, err := cl.UpsertWorkspaceMemberWithResponse(ctx, "home", adminapi.WorkspaceMemberWrite{Subject: "oidc|owner", Role: adminapi.Owner}); err != nil || m.JSON200 == nil {
+		t.Fatalf("add workspace owner: %v %s", err, m.Body)
+	}
+	wsCl, err := userapi.NewClientWithResponses("http://"+srv.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer oidc|owner")
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	name := "laptop"
-	tk, err := cl.CreateTokenWithResponse(ctx, "home", adminapi.TokenCreate{Name: &name})
+	tk, err := wsCl.CreateMyTokenWithResponse(ctx, "home", userapi.CreateMyTokenJSONRequestBody{Name: &name})
 	if err != nil || tk.JSON201 == nil {
 		t.Fatalf("create token: %v %s", err, tk.Body)
 	}
@@ -99,6 +110,17 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 	}
 	if strings.Contains(string(tk.Body), "join_link") {
 		t.Fatalf("join token response must not contain deprecated join_link: %s", tk.Body)
+	}
+	// Verify admin API and workspace API routes are strictly separated.
+	adminSubReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+srv.AdminAddr().String()+"/api/v1/admin/workspaces/home/tokens", nil)
+	adminSubReq.Header.Set("Authorization", "Bearer "+testAdminToken)
+	adminSubResp, err := http.DefaultClient.Do(adminSubReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminSubResp.Body.Close()
+	if adminSubResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("admin workspace subroute should be 404, got %d", adminSubResp.StatusCode)
 	}
 	if bad, _ := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "Bad_Name"}); bad.StatusCode() != http.StatusBadRequest {
 		t.Fatalf("bad workspace name: %d %s", bad.StatusCode(), bad.Body)

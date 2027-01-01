@@ -250,7 +250,7 @@ export function App() {
   const global = adminMode ? surfaceMeta.resources.filter((r) => r.scope === "global") : [];
   const scoped = surfaceMeta.resources.filter((r) => r.scope === "workspace");
   const current = surfaceMeta.resources.find((r) => r.key === view);
-  const readOnly = !adminMode && ["nodes", "services"].includes(view);
+  const readOnly = !adminMode && view === "services";
   const workspaceView = view !== "overview" && surfaceMeta.resources.some((r) => r.key === view && r.scope === "workspace");
   const selectedWorkspace = wsList.find((item) => item.id === ws || item.name === ws);
   const workspaceLabel = selectedWorkspace?.name || ws || "Select workspace";

@@ -27,6 +27,7 @@ import (
 	"agentd/internal/relay"
 	"agentd/internal/store"
 	"agentd/internal/transport"
+	"agentd/internal/userapi"
 	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
 )
@@ -35,6 +36,7 @@ func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 const (
 	adminToken = "sim-admin-token-0123456789"
+	ownerSub   = "oidc|sim-owner"
 	relayToken = "sim-relay-token-0123456789"
 	srvDomain  = "agentsrv.test"
 	relayName  = "relay-1"
@@ -49,6 +51,7 @@ type stack struct {
 	ctx    context.Context
 	srv    *control.Server
 	admin  *adminapi.ClientWithResponses
+	ws     *userapi.ClientWithResponses
 	relay  *relay.Server
 	edge   *edge.Server
 	roots  *x509.CertPool
@@ -183,6 +186,10 @@ control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token
 		r.Header.Set("Authorization", "Bearer "+adminToken)
 		return nil
 	}))
+	s.ws, _ = userapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+ownerSub)
+		return nil
+	}))
 	s.eventually("relay enrolls and renews lease", func() bool {
 		ok, _ := s.srv.Coordinator.RelayConnected(relayName)
 		return ok
@@ -211,6 +218,9 @@ func (s *stack) workspace(name string) adminapi.Workspace {
 	r, err := s.admin.CreateWorkspaceWithResponse(s.ctx, adminapi.WorkspaceCreate{Name: name})
 	if err != nil || r.JSON201 == nil {
 		s.t.Fatalf("create workspace: %v %s", err, r.Body)
+	}
+	if m, err := s.admin.UpsertWorkspaceMemberWithResponse(s.ctx, name, adminapi.WorkspaceMemberWrite{Subject: ownerSub, Role: adminapi.Owner}); err != nil || m.JSON200 == nil {
+		s.t.Fatalf("grant workspace owner: %v %s", err, m.Body)
 	}
 	s.eventually("relay certificate for "+name, func() bool { _, err := s.relayCert(r.JSON201.BaseDomain); return err == nil })
 	return *r.JSON201
@@ -250,11 +260,11 @@ func (s *stack) adminURL() string {
 
 func (s *stack) token(ws, name string, roles ...adminapi.Role) string {
 	s.t.Helper()
-	tc := adminapi.TokenCreate{Name: &name}
+	tc := userapi.CreateMyTokenJSONRequestBody{Name: &name}
 	if len(roles) > 0 {
 		tc.Roles = &roles
 	}
-	r, err := s.admin.CreateTokenWithResponse(s.ctx, ws, tc)
+	r, err := s.ws.CreateMyTokenWithResponse(s.ctx, ws, tc)
 	if err != nil || r.JSON201 == nil {
 		s.t.Fatalf("create token: %v %s", err, r.Body)
 	}

@@ -18,6 +18,7 @@ import (
 	"agentd/internal/identity"
 	"agentd/internal/jobs"
 	"agentd/internal/store"
+	"agentd/internal/userapi"
 	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
 )
@@ -146,7 +147,9 @@ func (a *Admin) Handler(token string, ui http.Handler) http.Handler {
 	// OpenAPI document and is read-only.
 	mux.Handle("/api/v1/admin/instance", requireToken(token, a.OIDC, http.HandlerFunc(a.compatInstance)))
 	mux.HandleFunc("/api/v1/join/candidates", a.joinCandidates)
-	mux.Handle("/api/v1/", a.auditUserWrites(a.userHandler(token, a.OIDC)))
+	wsHandler := a.auditUserWrites(a.userHandler(token, a.OIDC))
+	mux.Handle("/api/v1/workspaces", wsHandler)
+	mux.Handle("/api/v1/workspaces/", wsHandler)
 	if a.OIDC != nil {
 		mux.HandleFunc("/auth/login", a.oidcLogin)
 		mux.HandleFunc("/auth/callback", a.oidcCallback)
@@ -159,6 +162,15 @@ func (a *Admin) Handler(token string, ui http.Handler) http.Handler {
 	})
 	mux.HandleFunc("/api/admin/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		sw, err := adminapi.GetSwagger()
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sw)
+	})
+	mux.HandleFunc("/api/workspaces/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		sw, err := userapi.GetSwagger()
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "INTERNAL", err.Error())
 			return
@@ -811,83 +823,11 @@ func apiRoles(names []string) []adminapi.Role {
 	}
 	return out
 }
-func (a *Admin) ListTokens(ctx context.Context, req adminapi.ListTokensRequestObject) (adminapi.ListTokensResponseObject, error) {
-	ws, err := a.resolveWorkspace(ctx, req.WorkspaceId)
-	if err != nil {
-		return adminapi.ListTokens200JSONResponse{}, nil
-	}
-	ts, err := a.C.st.ListJoinTokens(ctx, ws.Name)
-	if err != nil {
-		return nil, err
-	}
-	out := adminapi.ListTokens200JSONResponse{}
-	for _, t := range ts {
-		id := idFor("token", ws.Name+"/"+t.ID)
-		tok := adminapi.Token{Id: id, Roles: apiRoles(t.Roles), Status: joinStatus(t), ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt}
-		if t.Name != "" {
-			tok.Name = &t.Name
-		}
-		out = append(out, tok)
-	}
-	return out, nil
-}
 func joinStatus(t store.JoinToken) adminapi.JoinTokenStatus {
 	if !t.ExpiresAt.After(time.Now()) {
 		return adminapi.JoinTokenStatus("expired")
 	}
 	return adminapi.JoinTokenStatus("active")
-}
-func (a *Admin) CreateToken(ctx context.Context, req adminapi.CreateTokenRequestObject) (adminapi.CreateTokenResponseObject, error) {
-	ws, err := a.resolveWorkspace(ctx, req.WorkspaceId)
-	if err != nil {
-		return adminapi.CreateToken400JSONResponse{BadRequestJSONResponse: badRequest("unknown workspace")}, nil
-	}
-	b := req.Body
-	if b == nil {
-		b = &adminapi.CreateTokenJSONRequestBody{}
-	}
-	name := ""
-	if b.Name != nil {
-		name = *b.Name
-		if !identity.ValidLabel(name) || store.ReservedNames[name] {
-			return adminapi.CreateToken400JSONResponse{BadRequestJSONResponse: badRequest("invalid instance name")}, nil
-		}
-	}
-	roles := []string{}
-	if b.Roles != nil {
-		roles = roleNames(*b.Roles)
-	}
-	ttl, err := parseTTL(b.Ttl, 24*time.Hour)
-	if err != nil || ttl <= 0 {
-		return adminapi.CreateToken400JSONResponse{BadRequestJSONResponse: badRequest("invalid ttl")}, nil
-	}
-	tok := randomToken()
-	t := store.JoinToken{ID: uuid.NewString(), Workspace: ws.Name, Hash: store.HashToken(tok), Name: name, Roles: roles, ExpiresAt: time.Now().Add(ttl)}
-	if err := a.C.st.CreateJoinToken(ctx, t); err != nil {
-		return nil, err
-	}
-	out := adminapi.TokenCreated{Id: idFor("token", ws.Name+"/"+t.ID), Roles: apiRoles(roles), Status: adminapi.JoinTokenStatus("active"), ExpiresAt: t.ExpiresAt, CreatedAt: time.Now(), JoinToken: tok}
-	if name != "" {
-		out.Name = &name
-	}
-	return adminapi.CreateToken201JSONResponse(out), nil
-}
-func (a *Admin) RevokeToken(ctx context.Context, req adminapi.RevokeTokenRequestObject) (adminapi.RevokeTokenResponseObject, error) {
-	ws, err := a.resolveWorkspace(ctx, req.WorkspaceId)
-	if err != nil {
-		return adminapi.RevokeToken404JSONResponse{NotFoundJSONResponse: notFoundErr("token")}, nil
-	}
-	raw := req.TokenId
-	ts, _ := a.C.st.ListJoinTokens(ctx, ws.Name)
-	for _, t := range ts {
-		if t.ID == raw || idFor("token", ws.Name+"/"+t.ID) == raw {
-			if err := a.C.st.DeleteJoinToken(ctx, ws.Name, t.ID); err != nil {
-				return nil, err
-			}
-			return adminapi.RevokeToken204Response{}, nil
-		}
-	}
-	return adminapi.RevokeToken404JSONResponse{NotFoundJSONResponse: notFoundErr("token")}, nil
 }
 
 // ---------------------------------------------------------------- user directory

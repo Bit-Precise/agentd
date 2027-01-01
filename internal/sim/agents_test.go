@@ -182,7 +182,7 @@ func TestEndToEnd(t *testing.T) {
 
 	// Route campus.test through dorm.
 	proto := []adminapi.Proto{"tls"}
-	if r, err := s.admin.AddRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "workspace", Proto: &proto, Domains: []adminapi.Match{{Kind: "suffix", Value: "campus.test"}}, To: "dorm"}); err != nil || r.StatusCode() != 201 {
+	if r, err := s.ws.AddMyRouteWithResponse(s.ctx, "home", adminapi.RouteWrite{From: "workspace", Proto: &proto, Domains: []adminapi.Match{{Kind: "suffix", Value: "campus.test"}}, To: "dorm"}); err != nil || r.StatusCode() != 201 {
 		t.Fatalf("add route: %v %s", err, r.Body)
 	}
 	proxy := fmt.Sprintf("127.0.0.1:%d", socksPort)
