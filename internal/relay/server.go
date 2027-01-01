@@ -183,7 +183,7 @@ func dirOf(p string) string {
 // Addr is the bound TLS address.
 func (s *Server) Addr() net.Addr { return s.ln.Addr() }
 
-// PublicKey is the relay's Ed25519 public key.
+// PublicKey is the relay's ML-DSA-65 public key.
 func (s *Server) PublicKey() []byte { return identity.Public(s.Key) }
 
 func (s *Server) wellKnown(w http.ResponseWriter, r *http.Request) {

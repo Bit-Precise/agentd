@@ -3,14 +3,9 @@ import { CheckCircle2, Copy, Server, TriangleAlert } from "lucide-react";
 import { serverInfo, status, ApiError } from "../api/client";
 import { copy } from "./format";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "./ui/card";
 import { Button } from "./ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
+import { Skeleton } from "./ui/skeleton";
 
 type Info = Awaited<ReturnType<typeof serverInfo>>;
 type Stat = Awaited<ReturnType<typeof status>>;
@@ -71,9 +66,11 @@ export function Dashboard() {
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
         {cards.map(([label, value]) => (
           <Card key={label}>
-            <CardHeader className="pb-2">
+            <CardHeader>
               <CardDescription>{label}</CardDescription>
-              <CardTitle className="text-2xl tabular-nums">{value ?? "—"}</CardTitle>
+              <CardTitle className="text-2xl font-semibold tabular-nums">
+                {value !== undefined ? value : <Skeleton className="h-7 w-16" />}
+              </CardTitle>
             </CardHeader>
           </Card>
         ))}
@@ -83,15 +80,25 @@ export function Dashboard() {
         {info && (
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Server className="size-4" /> Server identity</CardTitle>
+              <CardTitle className="flex items-center gap-2">
+                <Server className="size-4" />
+                Server identity (ML-DSA-65)
+              </CardTitle>
               <CardDescription>
-                Relays pin this key. Nodes pin their workspace key instead.
+                Post-quantum server identity key. Nodes pin their workspace key automatically during join.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="flex items-start gap-2 rounded-lg border bg-muted/30 p-3">
-                <code className="min-w-0 flex-1 break-all text-xs">{info.public_key}</code>
-                <Button variant="ghost" size="icon-sm" onClick={() => copy(info.public_key)} aria-label="Copy server public key">
+              <div className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3">
+                <code className="max-h-24 min-w-0 flex-1 overflow-auto break-all font-mono text-xs">
+                  {info.public_key}
+                </code>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => copy(info.public_key, "Server public key copied")}
+                  aria-label="Copy server public key"
+                >
                   <Copy />
                 </Button>
               </div>
@@ -102,14 +109,32 @@ export function Dashboard() {
         <Card>
           <CardHeader>
             <CardTitle>Getting started</CardTitle>
-            <CardDescription>Set up the control plane in a few steps.</CardDescription>
+            <CardDescription>Set up the control plane and enroll your first nodes.</CardDescription>
           </CardHeader>
           <CardContent>
             <ol className="grid gap-3 text-sm text-muted-foreground">
-              <li className="flex gap-3"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" /><span>Register a relay or start agentrelay with a relay token.</span></li>
-              <li className="flex gap-3"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" /><span>Create a workspace; agentd selects a relay candidate automatically.</span></li>
-              <li className="flex gap-3"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" /><span>Create a join token and run <code className="rounded bg-muted px-1.5 py-0.5 text-xs">agentd join &lt;link&gt;</code> on each machine.</span></li>
-              <li className="flex gap-3"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" /><span>Add routes and policies; nodes pick them up immediately.</span></li>
+              <li className="flex gap-3">
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Start stateless agentedge and pure-hub agentrelay instances (they enroll via ML-DSA-65 mTLS).</span>
+              </li>
+              <li className="flex gap-3">
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Create a workspace; wildcard TLS certificates are issued automatically via ACME DNS-01.</span>
+              </li>
+              <li className="flex gap-3">
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>
+                  Create a join token and run{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">
+                    agentd join --server {location.origin} &lt;token&gt;
+                  </code>{" "}
+                  on each machine.
+                </span>
+              </li>
+              <li className="flex gap-3">
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
+                <span>Add routes and policies; nodes discover relays and apply updates automatically.</span>
+              </li>
             </ol>
           </CardContent>
         </Card>

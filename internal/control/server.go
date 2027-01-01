@@ -237,7 +237,7 @@ func (s *Server) RelayAddr() net.Addr { return s.grpcLn.Addr() }
 // AdminAddr is the bound admin/user/join HTTP address.
 func (s *Server) AdminAddr() net.Addr { return s.adminLn.Addr() }
 
-// PublicKey is agentserver's Ed25519 public key.
+// PublicKey is agentserver's ML-DSA-65 public key.
 func (s *Server) PublicKey() []byte { return s.Coordinator.PublicKey() }
 
 // ControlCAPEM returns the PEM-encoded ML-DSA-65 control-plane CA certificate.

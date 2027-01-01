@@ -36,11 +36,11 @@ type Config struct {
 	Name                 string            `yaml:"name"`                   // edge instance name (RFC 1123 label)
 	ListenHTTPS          string            `yaml:"listen_https"`           // public *.<ws> HTTPS listener; default ":443"
 	ListenHTTP           string            `yaml:"listen_http"`            // optional plain HTTP 301 redirect listener
-	ListenMemberInternal string            `yaml:"listen_member_internal"` // Noise_IK listener for trusted Relay -> Edge member HTTP; default ":8444"
+	ListenMemberInternal string            `yaml:"listen_member_internal"` // PQ TLS 1.3 mTLS listener for trusted Relay -> Edge member HTTP; default ":8444"
 	InternalURL          string            `yaml:"internal_url"`           // address relays dial to reach ListenMemberInternal
 	ListenOps            string            `yaml:"listen_ops"`             // dedicated ops port (/healthz, /readyz, /metrics); default ":9090"
-	KeyFile              string            `yaml:"key_file"`               // optional Ed25519 key file (ephemeral generated if empty)
-	KeyEnv               string            `yaml:"key_env"`                // optional env var holding Ed25519 key
+	KeyFile              string            `yaml:"key_file"`               // optional ML-DSA-65 key file (ephemeral generated if empty)
+	KeyEnv               string            `yaml:"key_env"`                // optional env var holding ML-DSA-65 key
 	Control              ControlConfig     `yaml:"control"`
 	Cache                CacheConfig       `yaml:"cache"`
 	Log                  control.LogConfig `yaml:"log"`

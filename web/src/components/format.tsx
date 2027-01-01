@@ -1,25 +1,50 @@
-// Cell and detail rendering for arbitrary API values.
+// Cell and detail rendering for arbitrary API values using shadcn/ui primitives.
+import { Copy } from "lucide-react";
+import { toast } from "sonner";
 import type { Schema } from "../api/meta";
 import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Separator } from "./ui/separator";
 
 const KEY_RE = /^[A-Za-z0-9_-]{2603}$/;
 const TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
 
-export function copy(text: string) {
-  navigator.clipboard?.writeText(text).catch(() => undefined);
+export function copy(text: string, label = "Copied to clipboard") {
+  navigator.clipboard?.writeText(text).then(
+    () => toast.success(label),
+    () => toast.error("Failed to copy"),
+  );
 }
 
 export function Cell({ value }: { value: unknown }) {
   if (value === null || value === undefined || value === "") return <span className="text-muted-foreground">—</span>;
-  if (typeof value === "boolean") return <Badge variant={value ? "default" : "secondary"} title={value ? "yes" : "no"}>{value ? "Yes" : "No"}</Badge>;
-  if (typeof value === "number") return <span>{value}</span>;
+  if (typeof value === "boolean") {
+    return (
+      <Badge variant={value ? "default" : "secondary"} title={value ? "yes" : "no"}>
+        {value ? "Yes" : "No"}
+      </Badge>
+    );
+  }
+  if (typeof value === "number") return <span className="tabular-nums">{value}</span>;
   if (typeof value === "string") {
-    if (KEY_RE.test(value))
+    if (KEY_RE.test(value)) {
       return (
-        <code className="cursor-copy rounded bg-muted px-1.5 py-0.5 text-xs" title={`${value} (click to copy)`} onClick={(e) => { e.stopPropagation(); copy(value); }}>
-          {value.slice(0, 10)}…
-        </code>
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          className="h-auto px-1.5 py-0.5 font-mono text-xs"
+          title={`${value} (click to copy)`}
+          onClick={(e) => {
+            e.stopPropagation();
+            copy(value, "Public key copied");
+          }}
+        >
+          {value.slice(0, 12)}…
+          <Copy className="size-3 text-muted-foreground" />
+        </Button>
       );
+    }
     if (TIME_RE.test(value)) return <span title={value}>{new Date(value).toLocaleString()}</span>;
     return <span>{value}</span>;
   }
@@ -28,7 +53,9 @@ export function Cell({ value }: { value: unknown }) {
     return (
       <span className="inline-flex flex-wrap gap-1">
         {value.map((v, i) => (
-          <Badge key={i} variant="secondary" className="font-normal">{summarize(v)}</Badge>
+          <Badge key={i} variant="secondary" className="font-normal">
+            {summarize(v)}
+          </Badge>
         ))}
       </span>
     );
@@ -65,22 +92,41 @@ export function columns(s: Schema): string[] {
 
 export function Detail({ value }: { value: unknown }) {
   if (!value || typeof value !== "object") return <Cell value={value} />;
+  const entries = Object.entries(value as Record<string, unknown>);
   return (
     <dl className="grid gap-0">
-      {Object.entries(value as Record<string, unknown>).map(([k, v]) => (
-        <div key={k} className="grid gap-2 border-b py-3 last:border-0 sm:grid-cols-[9rem_1fr]">
-          <dt className="capitalize text-sm text-muted-foreground">{k.replace(/_/g, " ")}</dt>
-          <dd className="min-w-0 break-words">
-            {typeof v === "object" && v !== null && !Array.isArray(v) ? (
-              <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(v, null, 2)}</pre>
-            ) : Array.isArray(v) && v.some((x) => typeof x === "object") ? (
-              <pre className="max-h-80 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify(v, null, 2)}</pre>
-            ) : typeof v === "string" && (KEY_RE.test(v) || v.startsWith("agentd://") || v.length > 60) ? (
-              <code className="cursor-copy break-all rounded bg-muted px-1.5 py-0.5 text-xs" onClick={() => copy(v)} title="click to copy">{v}</code>
-            ) : (
-              <Cell value={v} />
-            )}
-          </dd>
+      {entries.map(([k, v], idx) => (
+        <div key={k}>
+          <div className="grid gap-2 py-3 sm:grid-cols-[9rem_1fr]">
+            <dt className="text-sm capitalize text-muted-foreground">{k.replace(/_/g, " ")}</dt>
+            <dd className="min-w-0 break-words">
+              {typeof v === "object" && v !== null && !Array.isArray(v) ? (
+                <pre className="max-h-72 overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs">
+                  {JSON.stringify(v, null, 2)}
+                </pre>
+              ) : Array.isArray(v) && v.some((x) => typeof x === "object") ? (
+                <pre className="max-h-72 overflow-auto rounded-md border bg-muted/50 p-3 font-mono text-xs">
+                  {JSON.stringify(v, null, 2)}
+                </pre>
+              ) : typeof v === "string" && (KEY_RE.test(v) || v.startsWith("agentd://") || k.includes("token") || v.length > 60) ? (
+                <div className="flex items-start gap-2 rounded-md border bg-muted/40 p-2">
+                  <code className="min-w-0 flex-1 break-all font-mono text-xs">{v}</code>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`Copy ${k}`}
+                    onClick={() => copy(v, `Copied ${k.replace(/_/g, " ")}`)}
+                  >
+                    <Copy className="size-3.5" />
+                  </Button>
+                </div>
+              ) : (
+                <Cell value={v} />
+              )}
+            </dd>
+          </div>
+          {idx < entries.length - 1 && <Separator />}
         </div>
       ))}
     </dl>

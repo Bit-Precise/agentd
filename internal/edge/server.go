@@ -243,7 +243,7 @@ func (s *Server) OpsAddr() net.Addr {
 	return s.opsLn.Addr()
 }
 
-// PublicKey returns this edge's Ed25519 data-plane public key.
+// PublicKey returns this edge's ML-DSA-65 data-plane public key.
 func (s *Server) PublicKey() []byte { return s.pub }
 
 func (s *Server) handleWatchEvent(ev *pb.WatchEvent) {

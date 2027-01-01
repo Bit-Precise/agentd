@@ -111,7 +111,7 @@ edge:
   tolerations: []
   affinity: {}
 
-# One entry per pure-hub relay. Each relay gets a stable Ed25519 key (Secret),
+# One entry per pure-hub relay. Each relay gets a stable ML-DSA-65 key (Secret),
 # holds ONLY its own single-domain TLS certificate (zero workspace wildcard keys),
 # and enrolls via ControlService gRPC (TLS 1.3 X25519MLKEM768 + ML-DSA-65).
 relays:

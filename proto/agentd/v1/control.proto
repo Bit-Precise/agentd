@@ -24,7 +24,7 @@ message EnrollRequest {
   ComponentKind kind = 1;
   string name = 2;                         // Relay 或 Edge 唯一名称（RFC 1123 label）
   bytes csr_der = 3;                       // 本地生成的 ML-DSA-65 PKCS#10 CSR（DER）
-  bytes data_public_key = 4;               // 组件的数据面 Ed25519 公钥（用于 Noise_IK 与 StreamOpen）
+  bytes data_public_key = 4;               // 组件的数据面 ML-DSA-65 公钥（1952 字节，用于 PQ 会话与 StreamOpen）
   RelayRegistration relay = 5;             // kind == COMPONENT_RELAY 时填写
   EdgeRegistration edge = 6;               // kind == COMPONENT_EDGE 时填写
   bool issue_bearer = 7;                   // true 时同时签发短期 ML-DSA-65 Bearer Token（七层 GRPCRoute 模式）
@@ -57,7 +57,7 @@ message LeaseRequest {
   ComponentKind kind = 1;
   string name = 2;
   uint32 ttl_seconds = 3;                  // 建议租约时长，默认 30s
-  repeated bytes online_nodes = 4;         // 仅 Relay：当前本机在线节点的 Ed25519 公钥全量快照
+  repeated bytes online_nodes = 4;         // 仅 Relay：当前本机在线节点的 ML-DSA-65 公钥全量快照
   bool full_sync = 5;                      // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
   repeated bytes newly_online = 6;         // 增量上线节点
   repeated bytes newly_offline = 7;        // 增量下线节点
@@ -80,7 +80,7 @@ message WatchRequest {
 
 message RelayPeerInfo {
   string name = 1;
-  bytes public_key = 2;                    // Relay 的 Ed25519 数据面公钥
+  bytes public_key = 2;                    // Relay 的 ML-DSA-65 数据面公钥
   string url = 3;                          // https://<relay-domain>
   map<string, string> transports = 4;
   string stun = 5;
@@ -89,7 +89,7 @@ message RelayPeerInfo {
 
 message EdgePeerInfo {
   string name = 1;
-  bytes public_key = 2;                    // Edge 的 Ed25519 数据面公钥
+  bytes public_key = 2;                    // Edge 的 ML-DSA-65 数据面公钥
   string internal_url = 3;                 // 供 Relay 转发成员 HTTP 流使用的内部接入地址
   bool online = 4;
 }

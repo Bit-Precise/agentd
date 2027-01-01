@@ -38,8 +38,8 @@ type Config struct {
 	URL        string            `yaml:"url"`         // https base URL nodes & peers dial; default https://<domain>
 	Listen     string            `yaml:"listen"`      // TLS listener; default ":443"
 	HTTPListen string            `yaml:"http_listen"` // optional plain listener that only redirects to https
-	KeyFile    string            `yaml:"key_file"`    // relay Ed25519 key; created on first start
-	KeyEnv     string            `yaml:"key_env"`     // env var holding Ed25519 key (wins over key_file)
+	KeyFile    string            `yaml:"key_file"`    // relay ML-DSA-65 key; created on first start
+	KeyEnv     string            `yaml:"key_env"`     // env var holding ML-DSA-65 key (wins over key_file)
 	Control    ControlConfig     `yaml:"control"`
 	TLS        tlsutil.Config    `yaml:"tls"`
 	Transports map[string]string `yaml:"transports"`

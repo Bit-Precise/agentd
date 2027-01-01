@@ -79,7 +79,7 @@ type EnrollRequest struct {
 	Kind          ComponentKind          `protobuf:"varint,1,opt,name=kind,proto3,enum=agentd.v1.ComponentKind" json:"kind,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`                                          // Relay 或 Edge 唯一名称（RFC 1123 label）
 	CsrDer        []byte                 `protobuf:"bytes,3,opt,name=csr_der,json=csrDer,proto3" json:"csr_der,omitempty"`                        // 本地生成的 ML-DSA-65 PKCS#10 CSR（DER）
-	DataPublicKey []byte                 `protobuf:"bytes,4,opt,name=data_public_key,json=dataPublicKey,proto3" json:"data_public_key,omitempty"` // 组件的数据面 Ed25519 公钥（用于 Noise_IK 与 StreamOpen）
+	DataPublicKey []byte                 `protobuf:"bytes,4,opt,name=data_public_key,json=dataPublicKey,proto3" json:"data_public_key,omitempty"` // 组件的数据面 ML-DSA-65 公钥（1952 字节，用于 PQ 会话与 StreamOpen）
 	Relay         *RelayRegistration     `protobuf:"bytes,5,opt,name=relay,proto3" json:"relay,omitempty"`                                        // kind == COMPONENT_RELAY 时填写
 	Edge          *EdgeRegistration      `protobuf:"bytes,6,opt,name=edge,proto3" json:"edge,omitempty"`                                          // kind == COMPONENT_EDGE 时填写
 	IssueBearer   bool                   `protobuf:"varint,7,opt,name=issue_bearer,json=issueBearer,proto3" json:"issue_bearer,omitempty"`        // true 时同时签发短期 ML-DSA-65 Bearer Token（七层 GRPCRoute 模式）
@@ -359,7 +359,7 @@ type LeaseRequest struct {
 	Kind          ComponentKind          `protobuf:"varint,1,opt,name=kind,proto3,enum=agentd.v1.ComponentKind" json:"kind,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	TtlSeconds    uint32                 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`      // 建议租约时长，默认 30s
-	OnlineNodes   [][]byte               `protobuf:"bytes,4,rep,name=online_nodes,json=onlineNodes,proto3" json:"online_nodes,omitempty"`    // 仅 Relay：当前本机在线节点的 Ed25519 公钥全量快照
+	OnlineNodes   [][]byte               `protobuf:"bytes,4,rep,name=online_nodes,json=onlineNodes,proto3" json:"online_nodes,omitempty"`    // 仅 Relay：当前本机在线节点的 ML-DSA-65 公钥全量快照
 	FullSync      bool                   `protobuf:"varint,5,opt,name=full_sync,json=fullSync,proto3" json:"full_sync,omitempty"`            // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
 	NewlyOnline   [][]byte               `protobuf:"bytes,6,rep,name=newly_online,json=newlyOnline,proto3" json:"newly_online,omitempty"`    // 增量上线节点
 	NewlyOffline  [][]byte               `protobuf:"bytes,7,rep,name=newly_offline,json=newlyOffline,proto3" json:"newly_offline,omitempty"` // 增量下线节点
@@ -561,7 +561,7 @@ func (x *WatchRequest) GetSinceVersion() uint64 {
 type RelayPeerInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // Relay 的 Ed25519 数据面公钥
+	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"` // Relay 的 ML-DSA-65 数据面公钥
 	Url           string                 `protobuf:"bytes,3,opt,name=url,proto3" json:"url,omitempty"`                              // https://<relay-domain>
 	Transports    map[string]string      `protobuf:"bytes,4,rep,name=transports,proto3" json:"transports,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Stun          string                 `protobuf:"bytes,5,opt,name=stun,proto3" json:"stun,omitempty"`
@@ -645,7 +645,7 @@ func (x *RelayPeerInfo) GetOnline() bool {
 type EdgePeerInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`       // Edge 的 Ed25519 数据面公钥
+	PublicKey     []byte                 `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`       // Edge 的 ML-DSA-65 数据面公钥
 	InternalUrl   string                 `protobuf:"bytes,3,opt,name=internal_url,json=internalUrl,proto3" json:"internal_url,omitempty"` // 供 Relay 转发成员 HTTP 流使用的内部接入地址
 	Online        bool                   `protobuf:"varint,4,opt,name=online,proto3" json:"online,omitempty"`
 	unknownFields protoimpl.UnknownFields

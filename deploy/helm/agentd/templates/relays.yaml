@@ -11,7 +11,7 @@ metadata:
   labels: {{- include "agentd.labels" $ | nindent 4 }}
 type: Opaque
 stringData:
-  # A stable Ed25519 seed: the relay registers under this key.
+  # A stable ML-DSA-65 seed (32 bytes): the relay registers under this key.
   key: {{ include "agentd.keep" (list $ $keySecret "key" (randBytes 32)) | quote }}
 ---
 apiVersion: v1

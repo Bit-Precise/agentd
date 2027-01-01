@@ -1,9 +1,9 @@
 // agentd 线上协议 v1。权威说明见 docs/protocol.md。
 //
 // 约定：
-// - 所有 bytes 类型的公钥都是 32 字节 Ed25519 公钥（文本形式为 base64url 无填充，43 字符）。
+// - 所有 bytes 类型的公钥都是 1952 字节 ML-DSA-65 公钥（文本形式为 base64url 无填充，2603 字符）。
 // - 时间戳：uint64 为 Unix 秒；bytes 的 TAI64N 为 12 字节（8 字节大端秒 + 2^62，4 字节大端纳秒）。
-// - 被签名的消息都采用「信封」形态：body 是序列化后的字节，sig 是对 body 字节的 Ed25519ctx 签名；
+// - 被签名的消息都采用「信封」形态：body 是序列化后的字节，sig 是对 body 字节的 ML-DSA-65 上下文签名（3309 字节）；
 //   接收方先对收到的 body 字节验签，再解码。字段只增不改，弃用字段保留编号。
 
 syntax = "proto3";
@@ -109,13 +109,13 @@ enum ServiceState {
 }
 
 // ---------------------------------------------------------------------------
-// 会话握手载荷（Noise_IK 消息 1 / 消息 2 的 payload）
+// 会话握手载荷（Hybrid X25519 + ML-KEM-768 + 双向 ML-DSA-65）
 // ---------------------------------------------------------------------------
 
 message ClientHello {
-  uint32 min_version = 1;        // 支持的最小次版本（主版本由 prologue 固定为 1）
+  uint32 min_version = 1;        // 支持的最小次版本（主版本由 prologue 固定）
   uint32 max_version = 2;        // 支持的最大次版本
-  bytes identity = 3;            // 节点 Ed25519 公钥；其派生的 X25519 公钥必须等于握手里的静态公钥
+  bytes identity = 3;            // 节点 ML-DSA-65 公钥（1952 字节），由握手 Transcript 签名证明持有私钥
   bytes timestamp = 4;           // TAI64N，防重放
   string join_token = 5;         // 仅首次加入；relay 装进 JoinLookup 转给后端校验
   string proposed_name = 6;      // 仅首次加入且令牌未指定名字
@@ -140,7 +140,7 @@ message ServerHello {
   string workspace = 4;          // 基础域名
   string name = 5;               // 实例名
   repeated Role role_caps = 6;   // 角色上限
-  bytes server_identity = 7;     // 响应方的 Ed25519 公钥：节点会话为 relay，relay 会话为 agentserver
+  bytes server_identity = 7;     // 响应方的 ML-DSA-65 公钥：节点会话为 relay
   uint64 server_time = 8;        // Unix 秒，供节点检查时钟偏差
   string message = 9;            // 人类可读的错误说明
   uint32 retry_after_seconds = 10; // SERVER_BUSY 时的建议重试间隔
@@ -158,11 +158,11 @@ message StreamOpen {
   repeated MembershipCert certs = 3;   // 发起方持有的成员证书，最多 16 份；不在 open 的签名内，relay 原样转发
 }
 
-// 信封：sig = Ed25519ctx(私钥 = body.from 对应的私钥, context = "agentd/open/v1", message = body)。
-// kind == KIND_CONTROL 时 sig 为空（会话已认证）：节点开控制流时 to 是 relay；relay 会话上 relay 开流时 to 是 agentserver。
+// 信封：sig = ML-DSA-65(私钥 = body.from 对应的私钥, context = "agentd/open/v2", message = body)。
+// kind == KIND_CONTROL 时 sig 为空（会话已认证）：节点开控制流时 to 是 relay。
 message Open {
   bytes body = 1;   // 序列化后的 OpenBody
-  bytes sig = 2;    // 64 字节
+  bytes sig = 2;    // 3309 字节 ML-DSA-65 签名
 }
 
 message OpenBody {
@@ -226,7 +226,7 @@ message Ack {
 // 任务结果（executor → submitter，task 流上 Ack 之后的唯一一条消息）
 // ---------------------------------------------------------------------------
 
-// 信封：sig = Ed25519ctx(executor 私钥, context = "agentd/task-result/v1", body)。
+// 信封：sig = ML-DSA-65(executor 私钥, context = "agentd/task-result/v2", body)。
 message TaskResult {
   bytes body = 1;   // 序列化后的 TaskResultBody
   bytes sig = 2;
@@ -295,7 +295,7 @@ message Welcome {
   repeated MembershipCert memberships = 7;   // 本节点当前持有的成员证书
   repeated RelayCert relays = 8;             // 该 workspace 可用 relay 的证书（不含 Edge）
   bytes assigned_relay = 9;                  // 建议优先连接的 relay 公钥
-  repeated bytes edges = 10;                 // 受信任独立 Edge 的 Ed25519 公钥列表（仅用于服务节点验签，不混入 relays 候选池）
+  repeated bytes edges = 10;                 // 受信任独立 Edge 的 ML-DSA-65 公钥列表（仅用于服务节点验签，不混入 relays 候选池）
 }
 
 message Self {
@@ -309,11 +309,11 @@ message Directory {
   uint64 version = 1;
   repeated Member members = 2;
   repeated Group groups = 3;
-  bytes workspace_identity = 4;  // workspace 的 Ed25519 公钥
+  bytes workspace_identity = 4;  // workspace 的 ML-DSA-65 公钥
 }
 
 message Group {
-  bytes identity = 1;            // 组的 Ed25519 公钥
+  bytes identity = 1;            // 组的 ML-DSA-65 公钥
   string name = 2;
   repeated bytes members = 3;    // 成员公钥
 }
@@ -534,15 +534,15 @@ message PolicyApplied {
 // 成员证书（docs/protocol.md 5.7，docs/design.md 6.8）
 // ---------------------------------------------------------------------------
 
-// 信封：sig = Ed25519ctx(签发者私钥, context = "agentd/membership/v1", body)。签发者是组或 workspace 的密钥，由 agentserver 保管。
+// 信封：sig = ML-DSA-65(签发者私钥, context = "agentd/membership/v2", body)。签发者是组或 workspace 的密钥，由 agentserver 保管。
 message MembershipCert {
   bytes body = 1;   // 序列化后的 MembershipCertBody
   bytes sig = 2;
 }
 
 message MembershipCertBody {
-  bytes member = 1;              // 成员的 Ed25519 公钥
-  bytes issuer = 2;              // 组或 workspace 的 Ed25519 公钥
+  bytes member = 1;              // 成员的 ML-DSA-65 公钥
+  bytes issuer = 2;              // 组或 workspace 的 ML-DSA-65 公钥
   string workspace = 3;          // 基础域名
   uint64 issued_at = 4;          // Unix 秒
   uint64 expires_at = 5;         // Unix 秒，默认签发后 3600 秒
@@ -561,14 +561,14 @@ message MembershipRevocation {
 // ---------------------------------------------------------------------------
 
 // agentserver 用 workspace 私钥给 (relay, workspace) 签的身份证书。节点只钉自己 workspace 的公钥，凭它认服务该 workspace 的任何 relay；
-// 首次从 relay 的 /.well-known/agentd?workspace=… 取得，之后随 Welcome.relays 更新。sig = Ed25519ctx(workspace 私钥, context = "agentd/relay/v1", body)。
+// 首次从 relay 的 /.well-known/agentd?workspace=… 取得，之后随 Welcome.relays 更新。sig = ML-DSA-65(workspace 私钥, context = "agentd/relay/v2", body)。
 message RelayCert {
   bytes body = 1;                // 序列化后的 RelayCertBody
   bytes sig = 2;
 }
 
 message RelayCertBody {
-  bytes identity = 1;            // relay 的 Ed25519 公钥
+  bytes identity = 1;            // relay 的 ML-DSA-65 公钥
   string name = 2;
   map<string, string> urls = 3;  // transport 名 → URL，如 "ws" → "https://relay-hk.agentsrv.example.com/ws"
   string stun = 4;               // host:port，P2P 反射地址（2.6）
@@ -578,7 +578,7 @@ message RelayCertBody {
 }
 
 // agentserver → 节点（经 relay 送达）的每条控制消息都在这个信封里。
-// sig = Ed25519ctx(该 workspace 的私钥, context = "agentd/control/v1", body)，私钥由 agentserver 保管；节点用 workspace.public_key 验签，
+// sig = ML-DSA-65(该 workspace 的私钥, context = "agentd/control/v2", body)，私钥由 agentserver 保管；节点用 workspace.public_key 验签，
 // 核对 recipient 是自己、issued_at 在 ±300 秒内，并按消息自身的版本号丢弃不比当前新的内容（防 relay 伪造与回放）。
 message Signed {
   bytes body = 1;                // 序列化后的 SignedBody
@@ -677,7 +677,7 @@ message StreamRoute {
   uint64 rules_version = 5;      // 选路所用的路由表版本，relay 填进 RelayInfo 与 Ack
   string target_relay = 6;       // 目的节点当前在线所在的 Relay 名称
   string target_relay_url = 7;   // 目的 Relay 的 HTTPS URL（供 Edge / Peer 按需拨号）
-  bytes target_relay_key = 8;    // 目的 Relay 的 Ed25519 公钥
+  bytes target_relay_key = 8;    // 目的 Relay 的 ML-DSA-65 公钥
 }
 
 // relay → agentserver：某节点在控制流上发来的消息；identity 是 relay 认证过的会话身份。

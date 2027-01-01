@@ -33,7 +33,7 @@ type State struct {
 	memberships   []*pb.MembershipCert
 	revoked       []*pb.MembershipRevocation
 	relays        []*pb.RelayCert
-	edges         [][]byte // trusted independent agentedge Ed25519 public keys (never mixed into relays)
+	edges         [][]byte // trusted independent agentedge ML-DSA-65 public keys (never mixed into relays)
 	assigned      []byte
 	serverPolicy  *pb.Policy
 	policyVersion uint64
