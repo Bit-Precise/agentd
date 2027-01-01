@@ -28,10 +28,11 @@ var Version = "dev"
 // document.  The store still uses the protocol's human-readable names for its
 // internal joins; API resources expose stable UUIDs through idFor/resolve*.
 type Admin struct {
-	C      *Coordinator
-	Config *ServerConfig
-	Domain string
-	OIDC   *OIDCAuth
+	C            *Coordinator
+	Config       *ServerConfig
+	Domain       string
+	OIDC         *OIDCAuth
+	ControlCAPEM []byte
 }
 
 var _ adminapi.StrictServerInterface = (*Admin)(nil)
@@ -129,6 +130,15 @@ func (a *Admin) Handler(token string, ui http.Handler) http.Handler {
 	}})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("/.well-known/control-ca.pem", func(w http.ResponseWriter, r *http.Request) {
+		if len(a.ControlCAPEM) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(a.ControlCAPEM)
+	})
 	mux.Handle("/api/v1/admin/", a.auditWrites(requireToken(token, a.OIDC, api)))
 	// Compatibility aggregate used by older clients; it is not in the current
 	// OpenAPI document and is read-only.
@@ -747,11 +757,6 @@ func (a *Admin) CreateWorkspace(ctx context.Context, req adminapi.CreateWorkspac
 	ws, _ = a.C.st.GetWorkspace(ctx, ws.Name)
 	if a.C.certs != nil {
 		a.C.certs.Ensure(context.Background(), ws, true)
-	}
-	if relays, e := a.C.st.ListRelays(ctx); e == nil {
-		for _, relay := range relays {
-			a.C.pushRelayState(ctx, relay.Name)
-		}
 	}
 	a.C.pushCertsForWorkspace(ctx, ws.Name)
 	return adminapi.CreateWorkspace201JSONResponse(a.apiWorkspace(ctx, ws)), nil

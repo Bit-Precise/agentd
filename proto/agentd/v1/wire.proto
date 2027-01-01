@@ -75,8 +75,9 @@ enum Status {
 // 会话的种类，由 ClientHello 声明；响应方不服务该种类时回 BAD_REQUEST。
 enum SessionKind {
   SESSION_NODE = 0;          // 节点 → relay：流 1 是控制流（在 relay 终结），其余是 tcp / task 流；首次加入时握手载荷带令牌
-  reserved 1;                // 曾为 SESSION_CONTROL（隧道内的内层握手），已删除：控制流在 relay 终结
-  SESSION_RELAY = 2;         // relay → agentserver：只有一条流，跑 RelayLookup / RelayAnswer / NodeMessage / Deliver 等
+  reserved 1, 2;             // 曾为旧控制隧道与旧 relay-to-agentserver 会话，现已完全由 gRPC ControlService 取代
+  SESSION_EDGE = 3;          // agentedge → agentrelay：单向内部会话，交付 HTTP 服务流至本机在线节点
+  SESSION_RELAY_PEER = 4;    // agentrelay ↔ agentrelay：跨 Relay 一跳转发会话（SSH / Egress / Task）
 }
 
 enum Kind {
@@ -209,6 +210,7 @@ message RelayInfo {
   uint64 rules_version = 2;      // 控制面选路时使用的路由表版本（来自 RelayAnswer）
   bytes trace_id = 3;            // 16 字节，贯穿两条流的日志
   uint64 relayed_at = 4;         // Unix 毫秒
+  bytes target = 5;              // 跨 Relay 转发时由源 Relay 标明目的节点公钥（SESSION_RELAY_PEER）
 }
 
 // 每条流的第一条回复。status != OK 时发送方随后 RESET 该流。
@@ -291,8 +293,9 @@ message Welcome {
   Self self = 5;
   PolicyUpdate policy = 6;       // 仅有提供侧角色上限的节点：渲染好的全量策略
   repeated MembershipCert memberships = 7;   // 本节点当前持有的成员证书
-  repeated RelayCert relays = 8;             // 该 workspace 可用 relay 的证书
-  bytes assigned_relay = 9;                  // 当前指派的 relay 公钥，节点只连它
+  repeated RelayCert relays = 8;             // 该 workspace 可用 relay 的证书（不含 Edge）
+  bytes assigned_relay = 9;                  // 建议优先连接的 relay 公钥
+  repeated bytes edges = 10;                 // 受信任独立 Edge 的 Ed25519 公钥列表（仅用于服务节点验签，不混入 relays 候选池）
 }
 
 message Self {
@@ -431,6 +434,7 @@ message Update {
   repeated MembershipRevocation revoked_memberships = 11;
   bytes assigned_relay = 12;                            // 改派；为空表示不变
   repeated RelayCert relays = 13;                       // relay 证书列表的全量替换；为空表示不变
+  repeated bytes edges = 14;                            // 受信任 Edge 公钥列表的全量替换；为空表示不变
 }
 
 message Presence {
@@ -652,7 +656,7 @@ message StreamRoute {
   enum TargetKind {
     EGRESS = 0;                  // target 是出口节点
     SERVICE_NODE = 1;            // target 是 ssh 服务所在节点
-    EDGE = 2;                    // HTTP 服务：本 relay 的 edge 终结 TLS，第二段再向 target（服务节点）开流
+    EDGE = 2;                    // HTTP 服务：由 agentedge 终结 TLS，再经 SESSION_EDGE 向 target_relay 投递至 target
     EXECUTOR = 3;                // target == StreamLookup.executor
   }
   TargetKind target_kind = 1;
@@ -660,6 +664,9 @@ message StreamRoute {
   string target_name = 3;        // 仅日志
   Service service = 4;           // SERVICE_NODE / EDGE 时
   uint64 rules_version = 5;      // 选路所用的路由表版本，relay 填进 RelayInfo 与 Ack
+  string target_relay = 6;       // 目的节点当前在线所在的 Relay 名称
+  string target_relay_url = 7;   // 目的 Relay 的 HTTPS URL（供 Edge / Peer 按需拨号）
+  bytes target_relay_key = 8;    // 目的 Relay 的 Ed25519 公钥
 }
 
 // relay → agentserver：某节点在控制流上发来的消息；identity 是 relay 认证过的会话身份。

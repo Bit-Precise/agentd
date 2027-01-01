@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"context"
 	"crypto/tls"
 	"strings"
 	"sync"
@@ -11,34 +10,33 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-// certStore keeps, in memory only, the workspace wildcard certificates,
-// optional relay-domain TLS certificates pushed by agentserver, and this
-// relay's per-workspace relay identity certificates.
+// certStore holds ONLY this relay's own single-domain TLS certificate (pushed
+// by agentserver) and per-workspace RelayCerts (for /.well-known/agentd).
+// Pure-hub agentrelay NEVER holds any workspace wildcard TLS private keys.
 type certStore struct {
-	mu     sync.RWMutex
-	ws     map[string]*tls.Certificate            // base domain (or relay hostname) -> cert
-	relay  map[string]*pb.RelayCert               // base domain -> relay cert
-	lookup func(ctx context.Context, base string) // asks agentserver for a missing cert
+	mu    sync.RWMutex
+	own   map[string]*tls.Certificate // exact relay hostname -> TLS cert
+	relay map[string]*pb.RelayCert    // workspace base domain -> RelayCert
 }
 
 func newCertStore() *certStore {
-	return &certStore{ws: map[string]*tls.Certificate{}, relay: map[string]*pb.RelayCert{}}
+	return &certStore{own: map[string]*tls.Certificate{}, relay: map[string]*pb.RelayCert{}}
 }
 
-func (s *certStore) putCerts(c *pb.WorkspaceCerts) {
-	for _, wc := range c.Certs {
-		cert, err := tls.X509KeyPair(wc.CertChainPem, wc.KeyPem)
-		if err != nil {
-			continue
-		}
-		s.mu.Lock()
-		s.ws[strings.ToLower(wc.Workspace)] = &cert
-		s.mu.Unlock()
+func (s *certStore) putOwnTLSCert(ev *pb.RelayTLSCertEvent) {
+	if ev == nil || ev.Host == "" || len(ev.CertChainPem) == 0 || len(ev.KeyPem) == 0 {
+		return
 	}
+	cert, err := tls.X509KeyPair(ev.CertChainPem, ev.KeyPem)
+	if err != nil {
+		return
+	}
+	host := strings.ToLower(strings.TrimSuffix(ev.Host, "."))
+	s.mu.Lock()
+	s.own[host] = &cert
+	s.mu.Unlock()
 }
 
-// exactCert returns a certificate pushed specifically for host (used for the
-// relay's own public hostname when agentserver manages its ACME certificate).
 func (s *certStore) exactCert(host string) *tls.Certificate {
 	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if host == "" {
@@ -46,7 +44,7 @@ func (s *certStore) exactCert(host string) *tls.Certificate {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.ws[host]
+	return s.own[host]
 }
 
 func (s *certStore) putRelayCert(c *pb.RelayCert) {
@@ -68,46 +66,6 @@ func (s *certStore) relayCert(base string) *pb.RelayCert {
 	}
 	if b, err := wire.DecodeRelayCert(c); err != nil || time.Unix(int64(b.ExpiresAt), 0).Before(time.Now()) {
 		return nil
-	}
-	return c
-}
-
-// baseFor maps a service name to the workspace base domain it belongs to:
-// the wildcard covers exactly one label below the base domain.
-func (s *certStore) baseFor(host string) string {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	_, base, ok := strings.Cut(host, ".")
-	if !ok {
-		return ""
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if _, ok := s.relay[base]; ok {
-		return base
-	}
-	if _, ok := s.ws[base]; ok {
-		return base
-	}
-	return ""
-}
-
-// cert returns the wildcard certificate for a service name, asking
-// agentserver once when it is missing.
-func (s *certStore) cert(host string) *tls.Certificate {
-	base := s.baseFor(host)
-	if base == "" {
-		return nil
-	}
-	s.mu.RLock()
-	c := s.ws[base]
-	s.mu.RUnlock()
-	if c == nil && s.lookup != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		s.lookup(ctx, base)
-		cancel()
-		s.mu.RLock()
-		c = s.ws[base]
-		s.mu.RUnlock()
 	}
 	return c
 }

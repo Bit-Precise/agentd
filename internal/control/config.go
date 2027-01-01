@@ -23,11 +23,14 @@ type ServerConfig struct {
 	APIVersion string `yaml:"apiVersion"`
 	Kind       string `yaml:"kind"`
 
-	Domain     string            `yaml:"domain"`     // agentserver's own name; default parent of workspace base domains
-	Listen     string            `yaml:"listen"`     // relay sessions (TLS); default ":443"
-	KeyFile    string            `yaml:"key_file"`   // optional; empty keeps the key sealed in the database
-	TLS        tlsutil.Config    `yaml:"tls"`        // certificate of `domain`
-	Transports map[string]string `yaml:"transports"` // relay session endpoints
+	Domain     string            `yaml:"domain"`      // agentserver's own name; default parent of workspace base domains
+	Listen     string            `yaml:"listen"`      // ControlService gRPC (PQ TLS 1.3 + ML-DSA-65); default ":8443"
+	GRPCListen string            `yaml:"grpc_listen"` // alias for listen
+	KeyFile    string            `yaml:"key_file"`    // optional; empty keeps the key sealed in the database
+	TLS        tlsutil.Config    `yaml:"tls"`         // optional legacy TLS config (ControlService uses built-in ML-DSA-65 CA)
+	Transports map[string]string `yaml:"transports"`  // default transport paths advertised to relays
+
+	ControlAuth ControlAuthConfig `yaml:"control_auth"` // post-quantum ControlService auth settings
 
 	AdminListen   string     `yaml:"admin_listen"`    // admin API and web console (plain HTTP); default 127.0.0.1:7800
 	AdminTokenEnv string     `yaml:"admin_token_env"` // default AGENTSERVER_ADMIN_TOKEN
@@ -49,6 +52,16 @@ type ServerConfig struct {
 	DefaultDNSProvider string                 `yaml:"default_dns_provider"` // for base domains outside every listed zone; default "selfsigned"
 
 	Log LogConfig `yaml:"log"`
+}
+
+// ControlAuthConfig configures Kubernetes-style ML-DSA-65 enrollment and
+// credential rotation for ControlService.
+type ControlAuthConfig struct {
+	Mode              string        `yaml:"mode"`                // mtls | bearer | both (default both)
+	BootstrapTokenEnv string        `yaml:"bootstrap_token_env"` // optional override for relay_join_token_env
+	CertTTL           time.Duration `yaml:"cert_ttl"`            // default 168h (7d)
+	BearerTTL         time.Duration `yaml:"bearer_ttl"`          // default 1h
+	ServerNames       []string      `yaml:"server_names"`        // extra SAN DNS/IPs for ControlService server cert
 }
 
 // DatabaseConfig locates Postgres.
@@ -119,8 +132,26 @@ func ParseServerConfig(b []byte) (*ServerConfig, error) {
 
 // SetDefaults fills unset fields.
 func (c *ServerConfig) SetDefaults() {
+	if c.Listen == "" && c.GRPCListen != "" {
+		c.Listen = c.GRPCListen
+	}
 	if c.Listen == "" {
-		c.Listen = ":443"
+		c.Listen = ":8443"
+	}
+	if c.GRPCListen == "" {
+		c.GRPCListen = c.Listen
+	}
+	if c.ControlAuth.Mode == "" {
+		c.ControlAuth.Mode = "both"
+	}
+	if c.ControlAuth.CertTTL == 0 {
+		c.ControlAuth.CertTTL = 7 * 24 * time.Hour
+	}
+	if c.ControlAuth.BearerTTL == 0 {
+		c.ControlAuth.BearerTTL = time.Hour
+	}
+	if c.ControlAuth.BootstrapTokenEnv != "" && c.RelayJoinTokenEnv == "" {
+		c.RelayJoinTokenEnv = c.ControlAuth.BootstrapTokenEnv
 	}
 	if c.AdminListen == "" {
 		c.AdminListen = "127.0.0.1:7800"

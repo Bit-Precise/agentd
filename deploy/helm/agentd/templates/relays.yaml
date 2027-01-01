@@ -29,9 +29,10 @@ data:
     listen: ":8443"
     key_env: AGENTRELAY_KEY
     control:
-      url: {{ printf "https://%s:%v" (include "agentd.serverHost" $) $.Values.agentserver.service.relayPort }}
-      ca_file: /etc/agentrelay/control-ca/ca.crt
-      join_token_env: AGENTRELAY_JOIN_TOKEN
+      grpc_addr: {{ printf "%s:%v" (include "agentd.serverHost" $) $.Values.agentserver.service.relayPort }}
+      auth_mode: {{ default "mtls" ((($.Values.agentserver.controlAuth | default dict).mode) | replace "both" "mtls") }}
+      ca_fetch_url: {{ printf "http://%s:%v/.well-known/control-ca.pem" (include "agentd.serverHost" $) $.Values.agentserver.service.adminPort }}
+      bootstrap_token_env: AGENTRELAY_BOOTSTRAP_TOKEN
     {{- if eq $r.tls.mode "acme" }}
     tls: { mode: acme, email: {{ $r.tls.email | quote }}, cache_dir: /var/cache/agentrelay/acme }
     {{- else }}
@@ -74,7 +75,7 @@ spec:
           args: ["run", "-c", "/etc/agentrelay/config.yaml"]
           env:
             - { name: AGENTRELAY_KEY, valueFrom: { secretKeyRef: { name: {{ $keySecret }}, key: key } } }
-            - { name: AGENTRELAY_JOIN_TOKEN, valueFrom: { secretKeyRef: { name: {{ include "agentd.serverSecret" $ }}, key: relay-join-token } } }
+            - { name: AGENTRELAY_BOOTSTRAP_TOKEN, valueFrom: { secretKeyRef: { name: {{ include "agentd.serverSecret" $ }}, key: relay-join-token } } }
           ports:
             - { name: https, containerPort: 8443 }
             {{- if $r.stun.enabled }}

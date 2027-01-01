@@ -5,10 +5,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -20,7 +18,6 @@ import (
 	"agentd/internal/adminapi"
 	"agentd/internal/identity"
 	"agentd/internal/pgtest"
-	"agentd/internal/pki"
 	"agentd/internal/store"
 )
 
@@ -104,18 +101,14 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 		t.Fatalf("bad workspace name: %d %s", bad.StatusCode(), bad.Body)
 	}
 
-	// The relay-session listener serves the well-known identity over TLS
-	// that verifies against the self-signed CA.
-	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pki.Pool(srv.TLS.CAPEM), ServerName: "agentsrv.test"}}}
-	resp, err = hc.Get("https://" + srv.RelayAddr().String() + "/.well-known/agentserver")
+	// The admin listener exposes the ML-DSA-65 control CA certificate over HTTP.
+	resp, err = http.Get("http://" + srv.AdminAddr().String() + "/.well-known/control-ca.pem")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	var wk struct{ Identity string }
-	json.NewDecoder(resp.Body).Decode(&wk)
-	if wk.Identity != identity.EncodeKey(srv.PublicKey()) {
-		t.Fatalf("well-known identity %q", wk.Identity)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("control-ca.pem: HTTP %d", resp.StatusCode)
 	}
 }
 

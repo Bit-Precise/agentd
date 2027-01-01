@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"agentd/internal/control"
+	"agentd/internal/edge"
 	"agentd/internal/relay"
 )
 
@@ -45,6 +46,8 @@ func main() {
 			_, err = control.ParseServerConfig([]byte(cfg))
 		case "AgentrelayConfiguration":
 			_, err = relay.ParseConfig([]byte(cfg))
+		case "AgentedgeConfiguration":
+			_, err = edge.ParseConfig([]byte(cfg))
 		default:
 			continue
 		}

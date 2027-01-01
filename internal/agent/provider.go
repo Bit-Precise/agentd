@@ -80,10 +80,14 @@ func (a *Agent) serveStream(ctx context.Context, as *activeSession, st *session.
 		in.fail(pb.Status_WORKSPACE_MISMATCH, "wrong workspace")
 		return
 	}
-	// Step 3: to is the next hop. Streams relayed for a node name the relay;
-	// streams the relay's edge opens itself (from = relay) name this node.
-	edge := bytes.Equal(body.From, as.relayKey) || a.state.isRelayKey(body.From)
-	if !(bytes.Equal(body.To, as.relayKey) && !edge) && !(edge && bytes.Equal(body.To, a.pub)) {
+	// Step 3: to is the next hop.
+	// - Relayed node streams (same-relay or 1-hop cross-relay SESSION_RELAY_PEER):
+	//   body.To is any valid workspace relay key.
+	// - HTTP service streams from a trusted independent agentedge:
+	//   body.From is in Welcome.Edges and body.To is this node.
+	fromEdge := a.state.isEdgeKey(body.From)
+	toRelay := bytes.Equal(body.To, as.relayKey) || a.state.isRelayKey(body.To)
+	if !(toRelay && !fromEdge) && !(fromEdge && bytes.Equal(body.To, a.pub)) {
 		in.fail(pb.Status_BAD_REQUEST, "to is not the next hop of this stream")
 		return
 	}
@@ -320,12 +324,12 @@ func (a *Agent) serveService(ctx context.Context, in *incoming, cfg *Config, sv 
 	target := net.JoinHostPort(sv.Target.Host, strconv.Itoa(sv.Target.Port))
 	switch {
 	case sv.Proto == "http" && t.Proto == pb.Proto_PROTO_HTTP:
-		// Edge streams: from must be a relay of this workspace; the edge
-		// already authorized the visitor with the control plane. Local
-		// deny rules naming the visitor (or *) still apply.
-		if !a.state.isRelayKey(in.body.From) {
-			in.fail(pb.Status_BAD_REQUEST, "http service streams must come from a relay edge")
-			log(pb.Status_BAD_REQUEST, "not from a relay")
+		// Edge streams: from must be a trusted independent agentedge public key
+		// (Welcome.Edges); agentedge already authorized the visitor with the
+		// control plane. Local deny rules naming the visitor (or *) still apply.
+		if !a.state.isEdgeKey(in.body.From) {
+			in.fail(pb.Status_BAD_REQUEST, "http service streams must come from a trusted agentedge")
+			log(pb.Status_BAD_REQUEST, "not from a trusted edge")
 			return
 		}
 		var visitor [][]byte

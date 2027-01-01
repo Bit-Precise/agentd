@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [agentserver, agentrelay, agentd]
+        target: [agentserver, agentrelay, agentedge, agentd]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

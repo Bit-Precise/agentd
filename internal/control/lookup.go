@@ -154,6 +154,24 @@ func (c *Coordinator) lookupStream(ctx context.Context, relay string, q *pb.Stre
 	return answerErr(pb.Status_BAD_REQUEST, "unknown stream kind")
 }
 
+// fillTargetRelay populates target_relay metadata on StreamRoute from the
+// active PostgreSQL node lease so Edge and source Relays know which relay
+// currently owns the target node's session.
+func (c *Coordinator) fillTargetRelay(ctx context.Context, route *pb.StreamRoute) {
+	if route == nil || len(route.Target) == 0 {
+		return
+	}
+	lease, err := c.st.GetNodeLease(ctx, route.Target)
+	if err != nil {
+		return
+	}
+	route.TargetRelay = lease.RelayName
+	if r, err := c.st.GetRelay(ctx, lease.RelayName); err == nil {
+		route.TargetRelayUrl = r.URL
+		route.TargetRelayKey = r.PublicKey
+	}
+}
+
 func (c *Coordinator) lookupTCP(ctx context.Context, ws store.Workspace, from *store.Node, ids [][]byte, groupNames []string, q *pb.StreamLookup) *pb.RelayAnswer {
 	domain := policy.NormalizeDomain(q.Domain)
 	if name, ok := serviceName(domain, ws.BaseDomain); ok {
@@ -193,6 +211,7 @@ func (c *Coordinator) lookupTCP(ctx context.Context, ws store.Workspace, from *s
 		return answerErr(pb.Status_ACL_DENIED, to+": "+d.Reason)
 	}
 	route.TargetKind, route.Target, route.TargetName = pb.StreamRoute_EGRESS, target.PublicKey, target.Name
+	c.fillTargetRelay(ctx, route)
 	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 
@@ -246,6 +265,7 @@ func (c *Coordinator) lookupService(ctx context.Context, ws store.Workspace, fro
 	if d := policy.Service(pol.Services, ids, name); d.Status != pb.Status_OK {
 		return answerErr(pb.Status_ACL_DENIED, name+": "+d.Reason)
 	}
+	c.fillTargetRelay(ctx, route)
 	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 
@@ -270,7 +290,9 @@ func (c *Coordinator) lookupTask(ctx context.Context, ws store.Workspace, from *
 	if d := policy.PrecheckExec(pol.Exec, ids); d.Status != pb.Status_OK {
 		return answerErr(pb.Status_ACL_DENIED, target.Name+": "+d.Reason)
 	}
-	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: &pb.StreamRoute{TargetKind: pb.StreamRoute_EXECUTOR, Target: target.PublicKey, TargetName: target.Name}}}
+	route := &pb.StreamRoute{TargetKind: pb.StreamRoute_EXECUTOR, Target: target.PublicKey, TargetName: target.Name}
+	c.fillTargetRelay(ctx, route)
+	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 
 // ---------------------------------------------------------------- node messages

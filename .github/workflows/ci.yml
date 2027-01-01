@@ -126,7 +126,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           ext=""; [ "$GOOS" = windows ] && ext=.exe
-          for c in agentd agentserver agentrelay; do
+          for c in agentd agentserver agentrelay agentedge; do
             go build -trimpath -ldflags "-s -w" -o "out/$c-$GOOS-$GOARCH$ext" ./cmd/$c
           done
       - uses: actions/upload-artifact@v4
@@ -217,7 +217,7 @@ jobs:
       packages: write
     strategy:
       matrix:
-        target: [agentserver, agentrelay, agentd]
+        target: [agentserver, agentrelay, agentedge, agentd]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

@@ -22,6 +22,16 @@ data:
     state_key_env: AGENTSERVER_STATE_KEY
     relay_join_token_env: AGENTSERVER_RELAY_TOKEN
     relay_cert_ttl: {{ $s.relayCertTTL }}
+    control_auth:
+      mode: {{ default "mtls" (($s.controlAuth | default dict).mode) }}
+      cert_ttl: {{ default "168h" (($s.controlAuth | default dict).certTTL) }}
+      bearer_ttl: {{ default "1h" (($s.controlAuth | default dict).bearerTTL) }}
+      server_names:
+        - {{ .Values.domain }}
+        - {{ include "agentd.serverSvc" . }}
+        - {{ printf "%s.%s" (include "agentd.serverSvc" .) .Release.Namespace }}
+        - {{ include "agentd.serverHost" . }}
+        - {{ printf "%s.cluster.local" (include "agentd.serverHost" .) }}
     tls: { mode: file, cert_file: /etc/agentserver/tls/tls.crt, key_file: /etc/agentserver/tls/tls.key }
     selfsigned_ca: { cert_file: /etc/agentserver/tls/ca.crt, key_file: /etc/agentserver/tls/ca.key }
     default_dns_provider: {{ $s.defaultDnsProvider }}
@@ -54,8 +64,7 @@ metadata:
   labels: {{- include "agentd.labels" . | nindent 4 }}
     app.kubernetes.io/component: agentserver
 spec:
-  replicas: 1   # live relay sessions are held in memory: run exactly one
-  strategy: { type: Recreate }
+  replicas: {{ default 2 $s.replicas }}   # stateless multi-replica control plane backed by PostgreSQL leases & LISTEN/NOTIFY
   selector:
     matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: agentserver }
   template:

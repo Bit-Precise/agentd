@@ -10,12 +10,18 @@ imagePullSecrets: []
 domain: agentsrv.example.com
 
 agentserver:
+  # Stateless multi-replica control plane backed by PostgreSQL leases & Watch.
+  replicas: 2
   # Secrets are generated on install and kept on upgrade. Set existingSecret to
   # manage them yourself (keys: admin-token, state-key, relay-join-token).
   existingSecret: ""
   adminToken: ""
   stateKey: ""
   relayJoinToken: ""
+  controlAuth:
+    mode: mtls              # mtls (direct / TLSRoute) | bearer (L7 GRPCRoute) | both
+    certTTL: 168h
+    bearerTTL: 1h
   # Workspace wildcard certificates come from the dnsProviders entry whose
   # zones hold the workspace's base domain (the longest zone wins), else from
   # defaultDnsProvider: "selfsigned" (dev; browsers and nodes need the CA) or
@@ -80,8 +86,34 @@ agentserver:
     host: console.agentsrv.example.com
     tls: []
 
-# One entry per relay. Each relay gets a stable key (Secret), registers itself
-# with the bootstrap token and is reachable by nodes at https://<domain>.
+# Stateless horizontally scalable HTTP service edge (agentedge).
+# Holds ONLY workspace wildcard TLS certificates (*.<ws>) in memory.
+edge:
+  enabled: true
+  replicas: 2
+  authMode: mtls            # mtls | bearer
+  service:
+    type: ClusterIP
+    httpsPort: 443
+    memberPort: 8444
+    opsPort: 9090
+    annotations: {}
+  # Gateway API TLSRoute (Passthrough) for wildcard workspace HTTP services,
+  # e.g. hostnames: ["*.*.agent.example.com"].
+  tlsRoute:
+    enabled: false
+    hostnames: []
+    parentRefs: []
+    annotations: {}
+    labels: {}
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# One entry per pure-hub relay. Each relay gets a stable Ed25519 key (Secret),
+# holds ONLY its own single-domain TLS certificate (zero workspace wildcard keys),
+# and enrolls via ControlService gRPC (TLS 1.3 X25519MLKEM768 + ML-DSA-65).
 relays:
   - name: relay-1
     domain: relay-1.agentsrv.example.com

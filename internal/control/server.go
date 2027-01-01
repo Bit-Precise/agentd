@@ -16,40 +16,49 @@ import (
 
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
+	"google.golang.org/grpc"
 
 	"agentd/internal/identity"
 	"agentd/internal/pki"
+	"agentd/internal/pqc"
 	"agentd/internal/store"
 	"agentd/internal/tlsutil"
 )
 
-// Server is a configured agentserver process: the relay-session listener
-// (TLS) and the admin listener (API and console).
+// DefaultTransports are the transport paths advertised when none are configured.
+var DefaultTransports = map[string]string{"ws": "/ws", "httpupgrade": "/up", "xhttp": "/x"}
+
+// Server is a stateless multi-replica agentserver process:
+//   - gRPC ControlService listener (TLS 1.3 X25519MLKEM768 + ML-DSA-65 AuthN/Z)
+//   - Admin / User / Join Discovery / Web Console HTTP listener
 type Server struct {
 	Config      *ServerConfig
 	Store       *store.Store
 	Coordinator *Coordinator
 	Certs       *CertManager
-	TLS         *tlsutil.Source
+	ControlCA   *pqc.CA
+	ControlGRPC *ControlGRPC
+	TLS         *tlsutil.Source // dev self-signed CA pool for workspace certs
 
 	log      *slog.Logger
 	token    string
 	ui       http.Handler
-	relayLn  net.Listener
+	grpcLn   net.Listener
+	grpcSrv  *grpc.Server
 	adminLn  net.Listener
 	ownStore bool
 }
 
 // ServerOptions adjust NewServer for embedding (tests, sim).
 type ServerOptions struct {
-	Logger *slog.Logger
-	Store  *store.Store // use this store instead of opening Database
-	UI     http.Handler // web console served at the admin root
-	// Issuers replace the issuers built from dns_providers.
+	Logger  *slog.Logger
+	Store   *store.Store // use this store instead of opening Database
+	UI      http.Handler // web console served at the admin root
 	Issuers map[string]Issuer
 }
 
-// NewServer opens the state, loads keys and binds both listeners.
+// NewServer opens PostgreSQL, initializes the ML-DSA-65 control CA, builds
+// Coordinator + ControlService gRPC server, and binds both listeners.
 func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server, error) {
 	lg := o.Logger
 	if lg == nil {
@@ -61,18 +70,15 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 	}
 	s := &Server{Config: cfg, log: lg, token: token, ui: o.UI, Store: o.Store}
 	if s.Store == nil {
-		url, err := cfg.DatabaseURL()
+		u, err := cfg.DatabaseURL()
 		if err != nil {
 			return nil, err
 		}
-		if s.Store, err = openWithRetry(ctx, url, cfg.StateKey(), lg); err != nil {
+		if s.Store, err = openWithRetry(ctx, u, cfg.StateKey(), lg); err != nil {
 			return nil, err
 		}
 		s.ownStore = true
 	}
-	// Persist the instance-scoped domain so it can be managed by the instance
-	// admin API. The file remains the bootstrap source on first start; after
-	// that, the database value is authoritative for workspace defaults.
 	settings, settingsErr := s.Store.GetInstanceSettings(ctx)
 	if errors.Is(settingsErr, store.ErrNotFound) {
 		if err := s.Store.SetInstanceSettings(ctx, store.InstanceSettings{Domain: cfg.Domain}); err != nil {
@@ -83,6 +89,7 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 	} else if settings.Domain != "" {
 		cfg.Domain = settings.Domain
 	}
+
 	ok := false
 	defer func() {
 		if !ok {
@@ -127,6 +134,7 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 		}
 	}
 	s.Certs = NewCertManager(s.Store, issuers, cfg.DNSZones(), cfg.DefaultDNSProvider, lg)
+
 	bootstrap := ""
 	if cfg.RelayJoinTokenEnv != "" {
 		bootstrap = os.Getenv(cfg.RelayJoinTokenEnv)
@@ -134,8 +142,30 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 			return nil, fmt.Errorf("%s must be at least 16 characters", cfg.RelayJoinTokenEnv)
 		}
 	}
-	s.Coordinator = New(Options{Store: s.Store, ServerKey: key, Certs: s.Certs, Logger: lg, RelayBootstrapToken: bootstrap, RelayCertTTL: cfg.RelayCertTTL})
+	s.Coordinator = New(Options{
+		Store:               s.Store,
+		ServerKey:           key,
+		Certs:               s.Certs,
+		Logger:              lg,
+		RelayBootstrapToken: bootstrap,
+		RelayCertTTL:        cfg.RelayCertTTL,
+	})
 
+	// Built-in post-quantum ML-DSA-65 control-plane CA (persisted sealed in PG).
+	s.ControlCA, err = EnsureControlCA(ctx, s.Store, cfg.Domain)
+	if err != nil {
+		return nil, fmt.Errorf("control CA: %w", err)
+	}
+	s.ControlGRPC = NewControlGRPC(s.Coordinator, s.ControlCA, cfg.ControlAuth.CertTTL, cfg.ControlAuth.BearerTTL)
+
+	hosts := []string{cfg.Domain, "localhost", "127.0.0.1", "::1"}
+	hosts = append(hosts, cfg.ControlAuth.ServerNames...)
+	hosts = append(hosts, cfg.TLS.Names...)
+	if s.grpcSrv, err = s.ControlGRPC.NewGRPCServer(hosts); err != nil {
+		return nil, fmt.Errorf("grpc server: %w", err)
+	}
+
+	// Keep dev self-signed CA accessible via s.TLS.CAPEM for workspace certs in tests/dev.
 	s.TLS, err = tlsutil.New(cfg.TLS, tlsutil.Options{
 		Names: []string{cfg.Domain},
 		Cache: autocertCache{s.Store},
@@ -163,7 +193,8 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 	if err != nil {
 		return nil, err
 	}
-	if s.relayLn, err = net.Listen("tcp", cfg.Listen); err != nil {
+
+	if s.grpcLn, err = net.Listen("tcp", cfg.Listen); err != nil {
 		return nil, err
 	}
 	if s.adminLn, err = net.Listen("tcp", cfg.AdminListen); err != nil {
@@ -173,8 +204,6 @@ func NewServer(ctx context.Context, cfg *ServerConfig, o ServerOptions) (*Server
 	return s, nil
 }
 
-// openWithRetry waits up to two minutes for the database (it may start after
-// agentserver, as in Kubernetes).
 func openWithRetry(ctx context.Context, url string, key []byte, lg *slog.Logger) (*store.Store, error) {
 	deadline := time.Now().Add(2 * time.Minute)
 	delay := time.Second
@@ -200,19 +229,28 @@ func openWithRetry(ctx context.Context, url string, key []byte, lg *slog.Logger)
 	}
 }
 
-// RelayAddr is the bound relay-session address.
-func (s *Server) RelayAddr() net.Addr { return s.relayLn.Addr() }
+// GRPCAddr is the bound ControlService gRPC address.
+func (s *Server) GRPCAddr() net.Addr { return s.grpcLn.Addr() }
 
-// AdminAddr is the bound admin address.
+// RelayAddr is an alias for GRPCAddr.
+func (s *Server) RelayAddr() net.Addr { return s.grpcLn.Addr() }
+
+// AdminAddr is the bound admin/user/join HTTP address.
 func (s *Server) AdminAddr() net.Addr { return s.adminLn.Addr() }
 
-// PublicKey is agentserver's public key.
+// PublicKey is agentserver's Ed25519 public key.
 func (s *Server) PublicKey() []byte { return s.Coordinator.PublicKey() }
+
+// ControlCAPEM returns the PEM-encoded ML-DSA-65 control-plane CA certificate.
+func (s *Server) ControlCAPEM() []byte { return s.ControlCA.CertPEM }
 
 // Close releases listeners and the store.
 func (s *Server) Close() {
-	if s.relayLn != nil {
-		s.relayLn.Close()
+	if s.grpcSrv != nil {
+		s.grpcSrv.Stop()
+	}
+	if s.grpcLn != nil {
+		s.grpcLn.Close()
 	}
 	if s.adminLn != nil {
 		s.adminLn.Close()
@@ -222,26 +260,29 @@ func (s *Server) Close() {
 	}
 }
 
-// Run serves until ctx ends.
+// Run serves ControlService gRPC and Admin/User/Join HTTP until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
 	errLog := log.New(&slogWriter{s.log}, "", 0)
-	relaySrv := &http.Server{Handler: s.Coordinator.RelayHandler(s.Config.Transports), TLSConfig: s.TLS.TLSConfig(nil), ReadHeaderTimeout: 10 * time.Second, ErrorLog: errLog}
 	oidc := NewOIDCAuth(s.Config.OIDC)
-	admin := &Admin{C: s.Coordinator, Config: s.Config, Domain: s.Config.Domain, OIDC: oidc}
+	admin := &Admin{C: s.Coordinator, Config: s.Config, Domain: s.Config.Domain, OIDC: oidc, ControlCAPEM: s.ControlCA.CertPEM}
 	if oidc != nil {
 		oidc.SetIdentityHook(admin.oidcIdentityHook)
 	}
 	adminSrv := &http.Server{Handler: admin.Handler(s.token, s.ui), ReadHeaderTimeout: 10 * time.Second, ErrorLog: errLog}
 
+	go s.ControlGRPC.RunNotifyListener(ctx)
 	go s.Coordinator.RenewLoop(ctx)
 	go s.Certs.Loop(ctx)
 
 	errc := make(chan error, 2)
-	go func() { errc <- relaySrv.ServeTLS(s.relayLn, "", "") }()
+	go func() { errc <- s.grpcSrv.Serve(s.grpcLn) }()
 	go func() { errc <- adminSrv.Serve(s.adminLn) }()
-	s.log.Info("agentserver running", "relay_listen", s.relayLn.Addr().String(), "admin_listen", s.adminLn.Addr().String(),
-		"identity", identity.EncodeKey(s.PublicKey()), "domain", s.Config.Domain, "tls", s.Config.TLS.Mode)
+	s.log.Info("agentserver running",
+		"grpc_listen", s.grpcLn.Addr().String(),
+		"admin_listen", s.adminLn.Addr().String(),
+		"domain", s.Config.Domain,
+		"control_auth", "tls13-X25519MLKEM768+ML-DSA-65")
 
 	var err error
 	select {
@@ -250,9 +291,9 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	relaySrv.Shutdown(sctx)
-	adminSrv.Shutdown(sctx)
-	if errors.Is(err, http.ErrServerClosed) {
+	s.grpcSrv.GracefulStop()
+	_ = adminSrv.Shutdown(sctx)
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, grpc.ErrServerStopped) {
 		err = nil
 	}
 	return err
@@ -275,8 +316,6 @@ func (a autocertCache) Delete(ctx context.Context, key string) error {
 	return a.st.CacheDelete(ctx, key)
 }
 
-// slogWriter routes net/http's error log to slog at debug level (TLS
-// handshake noise from scanners would otherwise flood the log).
 type slogWriter struct{ l *slog.Logger }
 
 func (w *slogWriter) Write(p []byte) (int, error) {

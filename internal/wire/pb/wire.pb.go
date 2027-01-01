@@ -192,19 +192,22 @@ func (Status) EnumDescriptor() ([]byte, []int) {
 type SessionKind int32
 
 const (
-	SessionKind_SESSION_NODE  SessionKind = 0 // 节点 → relay：流 1 是控制流（在 relay 终结），其余是 tcp / task 流；首次加入时握手载荷带令牌
-	SessionKind_SESSION_RELAY SessionKind = 2 // relay → agentserver：只有一条流，跑 RelayLookup / RelayAnswer / NodeMessage / Deliver 等
+	SessionKind_SESSION_NODE       SessionKind = 0 // 节点 → relay：流 1 是控制流（在 relay 终结），其余是 tcp / task 流；首次加入时握手载荷带令牌
+	SessionKind_SESSION_EDGE       SessionKind = 3 // agentedge → agentrelay：单向内部会话，交付 HTTP 服务流至本机在线节点
+	SessionKind_SESSION_RELAY_PEER SessionKind = 4 // agentrelay ↔ agentrelay：跨 Relay 一跳转发会话（SSH / Egress / Task）
 )
 
 // Enum value maps for SessionKind.
 var (
 	SessionKind_name = map[int32]string{
 		0: "SESSION_NODE",
-		2: "SESSION_RELAY",
+		3: "SESSION_EDGE",
+		4: "SESSION_RELAY_PEER",
 	}
 	SessionKind_value = map[string]int32{
-		"SESSION_NODE":  0,
-		"SESSION_RELAY": 2,
+		"SESSION_NODE":       0,
+		"SESSION_EDGE":       3,
+		"SESSION_RELAY_PEER": 4,
 	}
 )
 
@@ -693,7 +696,7 @@ type StreamRoute_TargetKind int32
 const (
 	StreamRoute_EGRESS       StreamRoute_TargetKind = 0 // target 是出口节点
 	StreamRoute_SERVICE_NODE StreamRoute_TargetKind = 1 // target 是 ssh 服务所在节点
-	StreamRoute_EDGE         StreamRoute_TargetKind = 2 // HTTP 服务：本 relay 的 edge 终结 TLS，第二段再向 target（服务节点）开流
+	StreamRoute_EDGE         StreamRoute_TargetKind = 2 // HTTP 服务：由 agentedge 终结 TLS，再经 SESSION_EDGE 向 target_relay 投递至 target
 	StreamRoute_EXECUTOR     StreamRoute_TargetKind = 3 // target == StreamLookup.executor
 )
 
@@ -1514,6 +1517,7 @@ type RelayInfo struct {
 	RulesVersion  uint64                 `protobuf:"varint,2,opt,name=rules_version,json=rulesVersion,proto3" json:"rules_version,omitempty"` // 控制面选路时使用的路由表版本（来自 RelayAnswer）
 	TraceId       []byte                 `protobuf:"bytes,3,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`                 // 16 字节，贯穿两条流的日志
 	RelayedAt     uint64                 `protobuf:"varint,4,opt,name=relayed_at,json=relayedAt,proto3" json:"relayed_at,omitempty"`          // Unix 毫秒
+	Target        []byte                 `protobuf:"bytes,5,opt,name=target,proto3" json:"target,omitempty"`                                  // 跨 Relay 转发时由源 Relay 标明目的节点公钥（SESSION_RELAY_PEER）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1574,6 +1578,13 @@ func (x *RelayInfo) GetRelayedAt() uint64 {
 		return x.RelayedAt
 	}
 	return 0
+}
+
+func (x *RelayInfo) GetTarget() []byte {
+	if x != nil {
+		return x.Target
+	}
+	return nil
 }
 
 // 每条流的第一条回复。status != OK 时发送方随后 RESET 该流。
@@ -2256,8 +2267,9 @@ type Welcome struct {
 	Self          *Self                  `protobuf:"bytes,5,opt,name=self,proto3" json:"self,omitempty"`
 	Policy        *PolicyUpdate          `protobuf:"bytes,6,opt,name=policy,proto3" json:"policy,omitempty"`                                    // 仅有提供侧角色上限的节点：渲染好的全量策略
 	Memberships   []*MembershipCert      `protobuf:"bytes,7,rep,name=memberships,proto3" json:"memberships,omitempty"`                          // 本节点当前持有的成员证书
-	Relays        []*RelayCert           `protobuf:"bytes,8,rep,name=relays,proto3" json:"relays,omitempty"`                                    // 该 workspace 可用 relay 的证书
-	AssignedRelay []byte                 `protobuf:"bytes,9,opt,name=assigned_relay,json=assignedRelay,proto3" json:"assigned_relay,omitempty"` // 当前指派的 relay 公钥，节点只连它
+	Relays        []*RelayCert           `protobuf:"bytes,8,rep,name=relays,proto3" json:"relays,omitempty"`                                    // 该 workspace 可用 relay 的证书（不含 Edge）
+	AssignedRelay []byte                 `protobuf:"bytes,9,opt,name=assigned_relay,json=assignedRelay,proto3" json:"assigned_relay,omitempty"` // 建议优先连接的 relay 公钥
+	Edges         [][]byte               `protobuf:"bytes,10,rep,name=edges,proto3" json:"edges,omitempty"`                                     // 受信任独立 Edge 的 Ed25519 公钥列表（仅用于服务节点验签，不混入 relays 候选池）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2351,6 +2363,13 @@ func (x *Welcome) GetRelays() []*RelayCert {
 func (x *Welcome) GetAssignedRelay() []byte {
 	if x != nil {
 		return x.AssignedRelay
+	}
+	return nil
+}
+
+func (x *Welcome) GetEdges() [][]byte {
+	if x != nil {
+		return x.Edges
 	}
 	return nil
 }
@@ -3333,6 +3352,7 @@ type Update struct {
 	RevokedMemberships []*MembershipRevocation `protobuf:"bytes,11,rep,name=revoked_memberships,json=revokedMemberships,proto3" json:"revoked_memberships,omitempty"`
 	AssignedRelay      []byte                  `protobuf:"bytes,12,opt,name=assigned_relay,json=assignedRelay,proto3" json:"assigned_relay,omitempty"` // 改派；为空表示不变
 	Relays             []*RelayCert            `protobuf:"bytes,13,rep,name=relays,proto3" json:"relays,omitempty"`                                    // relay 证书列表的全量替换；为空表示不变
+	Edges              [][]byte                `protobuf:"bytes,14,rep,name=edges,proto3" json:"edges,omitempty"`                                      // 受信任 Edge 公钥列表的全量替换；为空表示不变
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -3454,6 +3474,13 @@ func (x *Update) GetAssignedRelay() []byte {
 func (x *Update) GetRelays() []*RelayCert {
 	if x != nil {
 		return x.Relays
+	}
+	return nil
+}
+
+func (x *Update) GetEdges() [][]byte {
+	if x != nil {
+		return x.Edges
 	}
 	return nil
 }
@@ -5155,14 +5182,17 @@ func (x *NodeInfo) GetWelcome() *Signed {
 
 // 后端的选路与预检结果：先按服务表 / 路由表 / task.executor 选出目的节点，再查双方角色，再用目的节点的策略预检发起方。
 type StreamRoute struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TargetKind    StreamRoute_TargetKind `protobuf:"varint,1,opt,name=target_kind,json=targetKind,proto3,enum=agentd.v1.StreamRoute_TargetKind" json:"target_kind,omitempty"`
-	Target        []byte                 `protobuf:"bytes,2,opt,name=target,proto3" json:"target,omitempty"`                                  // 目的节点公钥
-	TargetName    string                 `protobuf:"bytes,3,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`        // 仅日志
-	Service       *Service               `protobuf:"bytes,4,opt,name=service,proto3" json:"service,omitempty"`                                // SERVICE_NODE / EDGE 时
-	RulesVersion  uint64                 `protobuf:"varint,5,opt,name=rules_version,json=rulesVersion,proto3" json:"rules_version,omitempty"` // 选路所用的路由表版本，relay 填进 RelayInfo 与 Ack
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TargetKind     StreamRoute_TargetKind `protobuf:"varint,1,opt,name=target_kind,json=targetKind,proto3,enum=agentd.v1.StreamRoute_TargetKind" json:"target_kind,omitempty"`
+	Target         []byte                 `protobuf:"bytes,2,opt,name=target,proto3" json:"target,omitempty"`                                         // 目的节点公钥
+	TargetName     string                 `protobuf:"bytes,3,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`               // 仅日志
+	Service        *Service               `protobuf:"bytes,4,opt,name=service,proto3" json:"service,omitempty"`                                       // SERVICE_NODE / EDGE 时
+	RulesVersion   uint64                 `protobuf:"varint,5,opt,name=rules_version,json=rulesVersion,proto3" json:"rules_version,omitempty"`        // 选路所用的路由表版本，relay 填进 RelayInfo 与 Ack
+	TargetRelay    string                 `protobuf:"bytes,6,opt,name=target_relay,json=targetRelay,proto3" json:"target_relay,omitempty"`            // 目的节点当前在线所在的 Relay 名称
+	TargetRelayUrl string                 `protobuf:"bytes,7,opt,name=target_relay_url,json=targetRelayUrl,proto3" json:"target_relay_url,omitempty"` // 目的 Relay 的 HTTPS URL（供 Edge / Peer 按需拨号）
+	TargetRelayKey []byte                 `protobuf:"bytes,8,opt,name=target_relay_key,json=targetRelayKey,proto3" json:"target_relay_key,omitempty"` // 目的 Relay 的 Ed25519 公钥
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *StreamRoute) Reset() {
@@ -5228,6 +5258,27 @@ func (x *StreamRoute) GetRulesVersion() uint64 {
 		return x.RulesVersion
 	}
 	return 0
+}
+
+func (x *StreamRoute) GetTargetRelay() string {
+	if x != nil {
+		return x.TargetRelay
+	}
+	return ""
+}
+
+func (x *StreamRoute) GetTargetRelayUrl() string {
+	if x != nil {
+		return x.TargetRelayUrl
+	}
+	return ""
+}
+
+func (x *StreamRoute) GetTargetRelayKey() []byte {
+	if x != nil {
+		return x.TargetRelayKey
+	}
+	return nil
 }
 
 // relay → agentserver：某节点在控制流上发来的消息；identity 是 relay 认证过的会话身份。
@@ -5634,13 +5685,14 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\fFunctionCall\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
-	"\targuments\x18\x03 \x01(\tR\targuments\"\x87\x01\n" +
+	"\targuments\x18\x03 \x01(\tR\targuments\"\x9f\x01\n" +
 	"\tRelayInfo\x12\x1b\n" +
 	"\tfrom_name\x18\x01 \x01(\tR\bfromName\x12#\n" +
 	"\rrules_version\x18\x02 \x01(\x04R\frulesVersion\x12\x19\n" +
 	"\btrace_id\x18\x03 \x01(\fR\atraceId\x12\x1d\n" +
 	"\n" +
-	"relayed_at\x18\x04 \x01(\x04R\trelayedAt\"\xa8\x01\n" +
+	"relayed_at\x18\x04 \x01(\x04R\trelayedAt\x12\x16\n" +
+	"\x06target\x18\x05 \x01(\fR\x06target\"\xa8\x01\n" +
 	"\x03Ack\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12#\n" +
@@ -5697,7 +5749,7 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\adeliver\x18\x1d \x01(\v2\x12.agentd.v1.DeliverH\x00R\adeliver\x12A\n" +
 	"\x0erelay_presence\x18\x1e \x01(\v2\x18.agentd.v1.RelayPresenceH\x00R\rrelayPresence\x12+\n" +
 	"\x06signed\x18\x1f \x01(\v2\x11.agentd.v1.SignedH\x00R\x06signedB\x05\n" +
-	"\x03msgJ\x04\b\x12\x10\x16\"\xbe\x03\n" +
+	"\x03msgJ\x04\b\x12\x10\x16\"\xd4\x03\n" +
 	"\aWelcome\x122\n" +
 	"\tdirectory\x18\x01 \x01(\v2\x14.agentd.v1.DirectoryR\tdirectory\x120\n" +
 	"\x06routes\x18\x02 \x01(\v2\x18.agentd.v1.IngressRoutesR\x06routes\x12.\n" +
@@ -5707,7 +5759,9 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\x06policy\x18\x06 \x01(\v2\x17.agentd.v1.PolicyUpdateR\x06policy\x12;\n" +
 	"\vmemberships\x18\a \x03(\v2\x19.agentd.v1.MembershipCertR\vmemberships\x12,\n" +
 	"\x06relays\x18\b \x03(\v2\x14.agentd.v1.RelayCertR\x06relays\x12%\n" +
-	"\x0eassigned_relay\x18\t \x01(\fR\rassignedRelay\"\x82\x01\n" +
+	"\x0eassigned_relay\x18\t \x01(\fR\rassignedRelay\x12\x14\n" +
+	"\x05edges\x18\n" +
+	" \x03(\fR\x05edges\"\x82\x01\n" +
 	"\x04Self\x12\x1a\n" +
 	"\bidentity\x18\x01 \x01(\fR\bidentity\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
@@ -5781,7 +5835,7 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12+\n" +
 	"\x11rejected_services\x18\x03 \x03(\tR\x10rejectedServices\x12.\n" +
-	"\bservices\x18\x04 \x03(\v2\x12.agentd.v1.ServiceR\bservices\"\xb8\x05\n" +
+	"\bservices\x18\x04 \x03(\v2\x12.agentd.v1.ServiceR\bservices\"\xce\x05\n" +
 	"\x06Update\x12+\n" +
 	"\x11directory_version\x18\x01 \x01(\x04R\x10directoryVersion\x128\n" +
 	"\x0eupsert_members\x18\x02 \x03(\v2\x11.agentd.v1.MemberR\rupsertMembers\x12'\n" +
@@ -5796,7 +5850,8 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	" \x03(\v2\x19.agentd.v1.MembershipCertR\vmemberships\x12P\n" +
 	"\x13revoked_memberships\x18\v \x03(\v2\x1f.agentd.v1.MembershipRevocationR\x12revokedMemberships\x12%\n" +
 	"\x0eassigned_relay\x18\f \x01(\fR\rassignedRelay\x12,\n" +
-	"\x06relays\x18\r \x03(\v2\x14.agentd.v1.RelayCertR\x06relays\">\n" +
+	"\x06relays\x18\r \x03(\v2\x14.agentd.v1.RelayCertR\x06relays\x12\x14\n" +
+	"\x05edges\x18\x0e \x03(\fR\x05edges\">\n" +
 	"\bPresence\x12\x1a\n" +
 	"\bidentity\x18\x01 \x01(\fR\bidentity\x12\x16\n" +
 	"\x06online\x18\x02 \x01(\bR\x06online\"l\n" +
@@ -5936,7 +5991,7 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\tworkspace\x18\x02 \x01(\tR\tworkspace\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12,\n" +
 	"\trole_caps\x18\x04 \x03(\x0e2\x0f.agentd.v1.RoleR\broleCaps\x12+\n" +
-	"\awelcome\x18\x05 \x01(\v2\x11.agentd.v1.SignedR\awelcome\"\xa1\x02\n" +
+	"\awelcome\x18\x05 \x01(\v2\x11.agentd.v1.SignedR\awelcome\"\x98\x03\n" +
 	"\vStreamRoute\x12B\n" +
 	"\vtarget_kind\x18\x01 \x01(\x0e2!.agentd.v1.StreamRoute.TargetKindR\n" +
 	"targetKind\x12\x16\n" +
@@ -5944,7 +5999,10 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\vtarget_name\x18\x03 \x01(\tR\n" +
 	"targetName\x12,\n" +
 	"\aservice\x18\x04 \x01(\v2\x12.agentd.v1.ServiceR\aservice\x12#\n" +
-	"\rrules_version\x18\x05 \x01(\x04R\frulesVersion\"B\n" +
+	"\rrules_version\x18\x05 \x01(\x04R\frulesVersion\x12!\n" +
+	"\ftarget_relay\x18\x06 \x01(\tR\vtargetRelay\x12(\n" +
+	"\x10target_relay_url\x18\a \x01(\tR\x0etargetRelayUrl\x12(\n" +
+	"\x10target_relay_key\x18\b \x01(\fR\x0etargetRelayKey\"B\n" +
 	"\n" +
 	"TargetKind\x12\n" +
 	"\n" +
@@ -6015,10 +6073,11 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\x11INVALID_ARGUMENTS\x101\x12\x15\n" +
 	"\x11SESSION_NOT_FOUND\x102\x12\x0f\n" +
 	"\vWRONG_RELAY\x10F\x12\x15\n" +
-	"\x11RELAY_UNAVAILABLE\x10G\"\x04\b\x1a\x10\x1a\"\x04\b\x1b\x10\x1b\"\x04\b\x1d\x10\x1d\"\x04\b<\x10E\"\x04\bH\x10O*8\n" +
+	"\x11RELAY_UNAVAILABLE\x10G\"\x04\b\x1a\x10\x1a\"\x04\b\x1b\x10\x1b\"\x04\b\x1d\x10\x1d\"\x04\b<\x10E\"\x04\bH\x10O*U\n" +
 	"\vSessionKind\x12\x10\n" +
-	"\fSESSION_NODE\x10\x00\x12\x11\n" +
-	"\rSESSION_RELAY\x10\x02\"\x04\b\x01\x10\x01*5\n" +
+	"\fSESSION_NODE\x10\x00\x12\x10\n" +
+	"\fSESSION_EDGE\x10\x03\x12\x16\n" +
+	"\x12SESSION_RELAY_PEER\x10\x04\"\x04\b\x01\x10\x01\"\x04\b\x02\x10\x02*5\n" +
 	"\x04Kind\x12\x10\n" +
 	"\fKIND_CONTROL\x10\x00\x12\f\n" +
 	"\bKIND_TCP\x10\x01\x12\r\n" +

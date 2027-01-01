@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/tls"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"agentd/internal/identity"
 	"agentd/internal/session"
 	"agentd/internal/stream"
+	"agentd/internal/transport"
 	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
 )
@@ -19,18 +26,31 @@ import (
 // ControlOpenTimeout bounds the time from handshake to the control stream.
 const ControlOpenTimeout = 10 * time.Second
 
-// Hub terminates node sessions (protocol 3, 5.1).
+// Hub is the pure-hub core of agentrelay:
+//   - terminates agentd node sessions (SESSION_NODE) + Stream 1 control streams
+//   - terminates unidirectional SESSION_EDGE sessions from trusted agentedge
+//   - maintains bidirectional 1-hop SESSION_RELAY_PEER sessions with peer relays
+//   - tunnels member HTTP service connections to a trusted agentedge
 type Hub struct {
-	key     ed25519.PrivateKey
-	pub     []byte
-	backend *Backend
-	edge    *Edge
-	log     *slog.Logger
-	nonces  *wire.NonceCache
+	name     string
+	key      ed25519.PrivateKey
+	pub      []byte
+	backend  *Backend
+	dialOpts transport.Options
+	log      *slog.Logger
+	nonces   *wire.NonceCache
 
 	mu       sync.Mutex
 	sessions map[string]*nodeSession
 	stamps   map[string][]byte
+
+	rmu           sync.RWMutex
+	peerRelays    map[string]*pb.RelayPeerInfo // relay name -> info
+	peerRelayKeys map[string]*pb.RelayPeerInfo // raw pubkey -> info
+	edges         map[string]*pb.EdgePeerInfo  // raw pubkey -> info
+	edgeList      []*pb.EdgePeerInfo
+	peerSessions  map[string]*session.Mux // relay name -> active SESSION_RELAY_PEER mux
+	peerDialing   map[string]chan struct{}
 }
 
 type nodeSession struct {
@@ -47,17 +67,87 @@ type nodeSession struct {
 	closing bool
 }
 
-// NewHub creates a hub.
-func NewHub(key ed25519.PrivateKey, backend *Backend, log *slog.Logger) *Hub {
+// NewHub creates a pure-hub Hub.
+func NewHub(name string, key ed25519.PrivateKey, backend *Backend, dialOpts transport.Options, log *slog.Logger) *Hub {
 	if log == nil {
 		log = slog.Default()
 	}
-	h := &Hub{key: key, pub: identity.Public(key), backend: backend, log: log, nonces: wire.NewNonceCache(wire.NonceCacheTTL, 200000),
-		sessions: map[string]*nodeSession{}, stamps: map[string][]byte{}}
+	h := &Hub{
+		name:          name,
+		key:           key,
+		pub:           identity.Public(key),
+		backend:       backend,
+		dialOpts:      dialOpts,
+		log:           log,
+		nonces:        wire.NewNonceCache(wire.NonceCacheTTL, 200000),
+		sessions:      map[string]*nodeSession{},
+		stamps:        map[string][]byte{},
+		peerRelays:    map[string]*pb.RelayPeerInfo{},
+		peerRelayKeys: map[string]*pb.RelayPeerInfo{},
+		edges:         map[string]*pb.EdgePeerInfo{},
+		peerSessions:  map[string]*session.Mux{},
+		peerDialing:   map[string]chan struct{}{},
+	}
 	backend.OnDeliver = h.deliver
 	backend.OnInvalidate = h.invalidate
+	backend.OnRoster = h.applyRoster
 	backend.Online = h.online
 	return h
+}
+
+func (h *Hub) applyRoster(r *pb.RosterUpdate) {
+	if r == nil {
+		return
+	}
+	h.rmu.Lock()
+	h.peerRelays = map[string]*pb.RelayPeerInfo{}
+	h.peerRelayKeys = map[string]*pb.RelayPeerInfo{}
+	for _, rp := range r.Relays {
+		if rp.Name == h.name {
+			continue
+		}
+		h.peerRelays[rp.Name] = rp
+		h.peerRelayKeys[string(rp.PublicKey)] = rp
+	}
+	h.edges = map[string]*pb.EdgePeerInfo{}
+	h.edgeList = nil
+	for _, ep := range r.Edges {
+		h.edges[string(ep.PublicKey)] = ep
+		h.edgeList = append(h.edgeList, ep)
+	}
+	h.rmu.Unlock()
+}
+
+func (h *Hub) isTrustedEdge(pub []byte) (*pb.EdgePeerInfo, bool) {
+	h.rmu.RLock()
+	defer h.rmu.RUnlock()
+	ep, ok := h.edges[string(pub)]
+	return ep, ok
+}
+
+func (h *Hub) isTrustedPeerRelay(pub []byte) (*pb.RelayPeerInfo, bool) {
+	h.rmu.RLock()
+	defer h.rmu.RUnlock()
+	rp, ok := h.peerRelayKeys[string(pub)]
+	return rp, ok
+}
+
+func (h *Hub) pickEdge() *pb.EdgePeerInfo {
+	h.rmu.RLock()
+	defer h.rmu.RUnlock()
+	var fallback *pb.EdgePeerInfo
+	for _, ep := range h.edgeList {
+		if ep.InternalUrl == "" {
+			continue
+		}
+		if ep.Online {
+			return ep
+		}
+		if fallback == nil {
+			fallback = ep
+		}
+	}
+	return fallback
 }
 
 func (h *Hub) session(id []byte) *nodeSession {
@@ -76,7 +166,7 @@ func (h *Hub) online() [][]byte {
 	return out
 }
 
-// Count is the number of node sessions.
+// Count is the number of active local node sessions.
 func (h *Hub) Count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -96,11 +186,65 @@ func (h *Hub) commitStamp(id, ts []byte) {
 	h.stamps[string(id)] = append([]byte(nil), ts...)
 }
 
-// decide answers a node's ClientHello (protocol 3.2) by asking agentserver.
-func (h *Hub) decide(ch *pb.ClientHello, id ed25519.PublicKey, info **pb.NodeInfo) *pb.ServerHello {
-	if ch.SessionKind != pb.SessionKind_SESSION_NODE {
-		return &pb.ServerHello{Status: pb.Status_BAD_REQUEST, Message: "this endpoint serves node sessions only"}
+// ServeConn dispatches an accepted Noise_IK transport connection by SessionKind:
+// SESSION_NODE (agentd), SESSION_EDGE (agentedge), or SESSION_RELAY_PEER (peer relay).
+func (h *Hub) ServeConn(raw net.Conn) {
+	var (
+		kind     pb.SessionKind
+		nodeInfo *pb.NodeInfo
+		edgeInfo *pb.EdgePeerInfo
+		peerInfo *pb.RelayPeerInfo
+	)
+	conn, hello, err := session.Server(raw, session.ResponderConfig{
+		Local: h.key,
+		Decide: func(ch *pb.ClientHello, id ed25519.PublicKey) *pb.ServerHello {
+			kind = ch.SessionKind
+			switch ch.SessionKind {
+			case pb.SessionKind_SESSION_NODE:
+				return h.decideNode(ch, id, &nodeInfo)
+			case pb.SessionKind_SESSION_EDGE:
+				ep, ok := h.isTrustedEdge(id)
+				if !ok {
+					return &pb.ServerHello{Status: pb.Status_NOT_A_MEMBER, Message: "edge key not in trusted roster"}
+				}
+				edgeInfo = ep
+				return &pb.ServerHello{Status: pb.Status_OK, Name: ep.Name}
+			case pb.SessionKind_SESSION_RELAY_PEER:
+				rp, ok := h.isTrustedPeerRelay(id)
+				if !ok {
+					return &pb.ServerHello{Status: pb.Status_NOT_A_MEMBER, Message: "relay peer key not in trusted roster"}
+				}
+				peerInfo = rp
+				return &pb.ServerHello{Status: pb.Status_OK, Name: rp.Name}
+			default:
+				return &pb.ServerHello{Status: pb.Status_BAD_REQUEST, Message: "unsupported session kind"}
+			}
+		},
+	})
+	if err != nil {
+		if hello != nil {
+			h.log.Info("session rejected", "kind", hello.SessionKind, "peer", identity.EncodeKey(hello.Identity), "err", err)
+		}
+		return
 	}
+	mux, err := session.NewMux(conn, false)
+	if err != nil {
+		conn.Close()
+		return
+	}
+	switch kind {
+	case pb.SessionKind_SESSION_NODE:
+		h.serveNodeMux(raw, mux, nodeInfo)
+	case pb.SessionKind_SESSION_EDGE:
+		h.serveEdgeMux(mux, edgeInfo)
+	case pb.SessionKind_SESSION_RELAY_PEER:
+		h.servePeerMux(mux, peerInfo)
+	default:
+		mux.Close()
+	}
+}
+
+func (h *Hub) decideNode(ch *pb.ClientHello, id ed25519.PublicKey, info **pb.NodeInfo) *pb.ServerHello {
 	if !h.stampOK(id, ch.Timestamp) {
 		return &pb.ServerHello{Status: pb.Status_TIMESTAMP_OLD, Message: "handshake timestamp is not newer than the last one; check the clock"}
 	}
@@ -132,23 +276,7 @@ func (h *Hub) decide(ch *pb.ClientHello, id ed25519.PublicKey, info **pb.NodeInf
 	return &pb.ServerHello{Status: pb.Status_OK, Workspace: n.Workspace, Name: n.Name, RoleCaps: n.RoleCaps}
 }
 
-// ServeNode runs one node session over an accepted transport connection.
-func (h *Hub) ServeNode(raw net.Conn) {
-	var info *pb.NodeInfo
-	conn, hello, err := session.Server(raw, session.ResponderConfig{Local: h.key, Decide: func(ch *pb.ClientHello, id ed25519.PublicKey) *pb.ServerHello {
-		return h.decide(ch, id, &info)
-	}})
-	if err != nil {
-		if hello != nil {
-			h.log.Info("node session rejected", "node", identity.EncodeKey(hello.Identity), "err", err)
-		}
-		return
-	}
-	mux, err := session.NewMux(conn, false)
-	if err != nil {
-		conn.Close()
-		return
-	}
+func (h *Hub) serveNodeMux(raw net.Conn, mux *session.Mux, info *pb.NodeInfo) {
 	ns := &nodeSession{id: info.Identity, ws: info.Workspace, name: info.Name, mux: mux, since: time.Now(), welcome: info.Welcome}
 	h.register(ns)
 	defer h.unregister(ns)
@@ -175,6 +303,272 @@ func (h *Hub) ServeNode(raw net.Conn) {
 			go h.forward(ns, st)
 		}
 	}
+}
+
+// serveEdgeMux accepts unidirectional SESSION_EDGE streams from a trusted
+// agentedge replica and delivers them directly to the local target service node
+// (no second policy lookup, no second hop).
+func (h *Hub) serveEdgeMux(mux *session.Mux, ep *pb.EdgePeerInfo) {
+	defer mux.Close()
+	h.log.Debug("edge session connected", "edge", ep.Name)
+	for {
+		st, err := mux.AcceptStream()
+		if err != nil {
+			return
+		}
+		go h.deliverFromEdge(st, ep)
+	}
+}
+
+func (h *Hub) deliverFromEdge(st *session.Stream, ep *pb.EdgePeerInfo) {
+	trace := randomBytes(16)
+	st.SetReadDeadline(time.Now().Add(AckTimeout))
+	var so pb.StreamOpen
+	if err := wire.ReadMsg(st, &so, wire.OpenMax); err != nil {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "unreadable StreamOpen from edge", trace)
+		return
+	}
+	st.SetReadDeadline(time.Time{})
+	var body pb.OpenBody
+	if so.Open == nil || proto.Unmarshal(so.Open.Body, &body) != nil || body.Kind != pb.Kind_KIND_TCP || body.Tcp == nil || body.Tcp.Proto != pb.Proto_PROTO_HTTP {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "edge may only open HTTP service streams", trace)
+		return
+	}
+	if !bytes.Equal(body.From, ep.PublicKey) {
+		stream.Fail(st, pb.Status_FROM_MISMATCH, "edge open.from does not match session identity", trace)
+		return
+	}
+	if !wire.Verify(body.From, wire.CtxOpen, so.Open.Body, so.Open.Sig) {
+		stream.Fail(st, pb.Status_BAD_SIGNATURE, "edge open signature invalid", trace)
+		return
+	}
+	if !wire.WithinWindow(body.IssuedAt, time.Now()) {
+		stream.Fail(st, pb.Status_TIMESTAMP_OUT_OF_WINDOW, "edge open timestamp out of window", trace)
+		return
+	}
+	if !h.nonces.Check(body.From, body.Nonce, time.Now()) {
+		stream.Fail(st, pb.Status_REPLAY, "edge open replay", trace)
+		return
+	}
+	target := h.session(body.To)
+	if target == nil {
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "service node not connected to this relay", TraceId: trace})
+		return
+	}
+	h.spliceToLocal(st, target, &so, trace, target.name)
+}
+
+// servePeerMux registers an accepted SESSION_RELAY_PEER session so both sides
+// can open 1-hop cross-relay streams on it, and serves incoming streams.
+func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo) {
+	h.rmu.Lock()
+	old := h.peerSessions[rp.Name]
+	h.peerSessions[rp.Name] = mux
+	h.rmu.Unlock()
+	if old != nil && old != mux {
+		old.Close()
+	}
+	defer func() {
+		h.rmu.Lock()
+		if h.peerSessions[rp.Name] == mux {
+			delete(h.peerSessions, rp.Name)
+		}
+		h.rmu.Unlock()
+		mux.Close()
+	}()
+	h.log.Debug("relay peer session ready", "peer_relay", rp.Name)
+	for {
+		st, err := mux.AcceptStream()
+		if err != nil {
+			return
+		}
+		go h.deliverFromPeer(st, rp)
+	}
+}
+
+// deliverFromPeer receives a 1-hop forwarded stream from a trusted peer relay
+// and delivers it directly to the local target node (never re-hops).
+func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
+	trace := randomBytes(16)
+	st.SetReadDeadline(time.Now().Add(AckTimeout))
+	var so pb.StreamOpen
+	if err := wire.ReadMsg(st, &so, wire.OpenMax); err != nil {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "unreadable peer StreamOpen", trace)
+		return
+	}
+	st.SetReadDeadline(time.Time{})
+	var body pb.OpenBody
+	if so.Open == nil || proto.Unmarshal(so.Open.Body, &body) != nil || (body.Kind != pb.Kind_KIND_TCP && body.Kind != pb.Kind_KIND_TASK) {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "invalid peer StreamOpen", trace)
+		return
+	}
+	if !bytes.Equal(body.To, rp.PublicKey) {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream body.to must equal sending relay", trace)
+		return
+	}
+	if !wire.Verify(body.From, wire.CtxOpen, so.Open.Body, so.Open.Sig) {
+		stream.Fail(st, pb.Status_BAD_SIGNATURE, "peer stream signature invalid", trace)
+		return
+	}
+	if !wire.WithinWindow(body.IssuedAt, time.Now()) {
+		stream.Fail(st, pb.Status_TIMESTAMP_OUT_OF_WINDOW, "peer stream timestamp out of window", trace)
+		return
+	}
+	if !h.nonces.Check(body.From, body.Nonce, time.Now()) {
+		stream.Fail(st, pb.Status_REPLAY, "peer stream replay", trace)
+		return
+	}
+	targetKey := so.GetRelay().GetTarget()
+	if len(targetKey) == 0 {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream missing target key", trace)
+		return
+	}
+	target := h.session(targetKey)
+	if target == nil {
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "target node not connected to " + h.name, TraceId: trace})
+		return
+	}
+	if so.Relay != nil && len(so.Relay.TraceId) > 0 {
+		trace = so.Relay.TraceId
+	}
+	h.spliceToLocal(st, target, &so, trace, target.name)
+}
+
+// getPeerMux returns an existing SESSION_RELAY_PEER mux to targetRelay or dials
+// one on demand using the roster metadata (with single-flight deduplication).
+func (h *Hub) getPeerMux(ctx context.Context, targetRelay, fallbackURL string, fallbackKey []byte) (*session.Mux, error) {
+	h.rmu.Lock()
+	if m := h.peerSessions[targetRelay]; m != nil && !m.IsClosed() {
+		h.rmu.Unlock()
+		return m, nil
+	}
+	if wait, ok := h.peerDialing[targetRelay]; ok {
+		h.rmu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		h.rmu.Lock()
+		m := h.peerSessions[targetRelay]
+		h.rmu.Unlock()
+		if m == nil || m.IsClosed() {
+			return nil, fmt.Errorf("peer relay %s unavailable", targetRelay)
+		}
+		return m, nil
+	}
+	wait := make(chan struct{})
+	h.peerDialing[targetRelay] = wait
+	rp := h.peerRelays[targetRelay]
+	h.rmu.Unlock()
+
+	defer func() {
+		h.rmu.Lock()
+		delete(h.peerDialing, targetRelay)
+		h.rmu.Unlock()
+		close(wait)
+	}()
+
+	peerURL := fallbackURL
+	peerKey := fallbackKey
+	wsPath := "/ws"
+	if rp != nil {
+		if rp.Url != "" {
+			peerURL = rp.Url
+		}
+		if len(rp.PublicKey) > 0 {
+			peerKey = rp.PublicKey
+		}
+		if p := rp.Transports["ws"]; p != "" {
+			wsPath = p
+		}
+	}
+	if peerURL == "" || len(peerKey) == 0 {
+		return nil, fmt.Errorf("peer relay %s not in roster", targetRelay)
+	}
+	dialURL := strings.TrimSuffix(peerURL, "/") + wsPath
+	raw, err := transport.Dial(ctx, transport.WebSocket, dialURL, h.dialOpts)
+	if err != nil {
+		return nil, err
+	}
+	conn, _, err := session.Client(raw, session.InitiatorConfig{
+		Local:  h.key,
+		Remote: peerKey,
+		Hello:  &pb.ClientHello{SessionKind: pb.SessionKind_SESSION_RELAY_PEER, ClientVersion: "agentrelay " + Version},
+	})
+	if err != nil {
+		raw.Close()
+		return nil, err
+	}
+	mux, err := session.NewMux(conn, true)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	info := rp
+	if info == nil {
+		info = &pb.RelayPeerInfo{Name: targetRelay, PublicKey: peerKey, Url: peerURL}
+	}
+	go h.servePeerMux(mux, info)
+	h.rmu.Lock()
+	h.peerSessions[targetRelay] = mux
+	h.rmu.Unlock()
+	return mux, nil
+}
+
+// tunnelMemberHTTP connects a member's HTTP-service TLS stream directly to a
+// trusted agentedge's internal member endpoint, prepending a signed member
+// header over TLS so Edge NEVER trusts spoofable HTTP headers.
+func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string) error {
+	ep := h.pickEdge()
+	if ep == nil {
+		return fmt.Errorf("no online agentedge available")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	addr := strings.TrimPrefix(ep.InternalUrl, "tls://")
+	addr = strings.TrimPrefix(addr, "https://")
+	addr = strings.TrimPrefix(addr, "tcp://")
+	var raw net.Conn
+	var err error
+	if h.dialOpts.NetDial != nil {
+		raw, err = h.dialOpts.NetDial(ctx, "tcp", addr)
+	} else {
+		var d net.Dialer
+		raw, err = d.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+
+	// Wrap with Noise_IK (authenticated by Relay <-> Edge Ed25519 keys) so the
+	// member identity header cannot be forged even on untrusted networks.
+	conn, _, err := session.Client(raw, session.InitiatorConfig{
+		Local:  h.key,
+		Remote: ep.PublicKey,
+		Hello:  &pb.ClientHello{SessionKind: pb.SessionKind_SESSION_EDGE, Workspace: ns.ws, ClientVersion: "agentrelay " + Version},
+	})
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	// Send the verified member peer header (length-prefixed protobuf HttpPeer).
+	if err := wire.WriteMsg(conn, &pb.HttpPeer{Identity: ns.id, Name: ns.name, User: ns.ws}); err != nil {
+		return err
+	}
+	// Bidirectional splice: member's end-to-end TLS handshake for fqdn runs
+	// directly against agentedge's wildcard TLS listener.
+	errc := make(chan error, 1)
+	go func() {
+		_, e := io.Copy(conn, st)
+		errc <- e
+	}()
+	_, err2 := io.Copy(st, conn)
+	<-errc
+	_ = fqdn
+	return err2
 }
 
 func (h *Hub) register(ns *nodeSession) {
@@ -210,8 +604,6 @@ func (ns *nodeSession) close() {
 	ns.mux.Close()
 }
 
-// send writes a control message to the node, queueing until the control
-// stream is open.
 func (ns *nodeSession) send(m *pb.ControlMessage) error {
 	ns.cmu.Lock()
 	defer ns.cmu.Unlock()
@@ -229,7 +621,7 @@ func (ns *nodeSession) send(m *pb.ControlMessage) error {
 }
 
 func (h *Hub) serveControl(ns *nodeSession, st *session.Stream) {
-	defer ns.close() // the control stream ending ends the session (protocol 5.1)
+	defer ns.close()
 	st.SetReadDeadline(time.Now().Add(ControlOpenTimeout))
 	var so pb.StreamOpen
 	if err := wire.ReadMsg(st, &so, wire.OpenMax); err != nil {
@@ -270,7 +662,7 @@ func (h *Hub) serveControl(ns *nodeSession, st *session.Stream) {
 		switch m.Msg.(type) {
 		case *pb.ControlMessage_Advertise, *pb.ControlMessage_PolicyApplied, *pb.ControlMessage_Pull, *pb.ControlMessage_RelayReport:
 			ctx, cancel := context.WithTimeout(context.Background(), LookupTimeout+time.Second)
-			if err := h.backend.Send(ctx, &pb.ControlMessage{Msg: &pb.ControlMessage_NodeMessage{NodeMessage: &pb.NodeMessage{Identity: ns.id, Msg: &m}}}); err != nil {
+			if err := h.backend.ReportNodeMessage(ctx, &pb.NodeMessage{Identity: ns.id, Msg: &m}); err != nil {
 				h.log.Warn("dropped node message", "node", ns.name, "err", err)
 			}
 			cancel()
@@ -280,7 +672,6 @@ func (h *Hub) serveControl(ns *nodeSession, st *session.Stream) {
 	}
 }
 
-// checkOpen runs checklist A steps 2 to 8 (protocol 4.1).
 func (h *Hub) checkOpen(ns *nodeSession, body *pb.OpenBody, control bool) (pb.Status, string) {
 	switch {
 	case control && body.Kind != pb.Kind_KIND_CONTROL:
@@ -303,25 +694,22 @@ func (h *Hub) checkOpen(ns *nodeSession, body *pb.OpenBody, control bool) (pb.St
 	return pb.Status_OK, ""
 }
 
-// deliver writes an agentserver message into a node's control stream.
 func (h *Hub) deliver(node []byte, s *pb.Signed) {
 	if ns := h.session(node); ns != nil {
 		_ = ns.send(&pb.ControlMessage{Msg: &pb.ControlMessage_Signed{Signed: s}})
 	}
 }
 
-// invalidate closes the sessions of removed nodes.
 func (h *Hub) invalidate(ws string, removed [][]byte) {
 	for _, id := range removed {
 		if ns := h.session(id); ns != nil {
-			h.log.Info("closing session of removed node", "node", ns.name)
+			h.log.Info("closing session of removed/migrated node", "node", ns.name)
 			ns.close()
 		}
 	}
 }
 
-// Shutdown tells every node to reconnect elsewhere and closes the sessions
-// (protocol 3.6; the relay's own Notice is not signed).
+// Shutdown notifies connected nodes and closes all sessions.
 func (h *Hub) Shutdown() {
 	h.mu.Lock()
 	all := make([]*nodeSession, 0, len(h.sessions))
@@ -336,4 +724,13 @@ func (h *Hub) Shutdown() {
 	for _, s := range all {
 		s.close()
 	}
+	h.rmu.Lock()
+	for _, m := range h.peerSessions {
+		m.Close()
+	}
+	h.peerSessions = map[string]*session.Mux{}
+	h.rmu.Unlock()
 }
+
+// Keep unused tls import avoided.
+var _ = tls.VersionTLS13

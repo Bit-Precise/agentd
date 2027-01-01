@@ -32,6 +32,7 @@ type State struct {
 	memberships   []*pb.MembershipCert
 	revoked       []*pb.MembershipRevocation
 	relays        []*pb.RelayCert
+	edges         [][]byte // trusted independent agentedge Ed25519 public keys (never mixed into relays)
 	assigned      []byte
 	serverPolicy  *pb.Policy
 	policyVersion uint64
@@ -74,6 +75,9 @@ func (s *State) applyWelcome(w *pb.Welcome, wsKey []byte, workspace string) *pb.
 		s.memberships = w.Memberships
 	}
 	s.setRelays(w.Relays, wsKey, workspace)
+	if len(w.Edges) > 0 {
+		s.edges = append([][]byte(nil), w.Edges...)
+	}
 	if len(w.AssignedRelay) > 0 {
 		s.assigned = w.AssignedRelay
 	}
@@ -163,6 +167,9 @@ func (s *State) applyUpdate(u *pb.Update, wsKey []byte, workspace string) (reass
 	if len(u.Relays) > 0 {
 		s.setRelays(u.Relays, wsKey, workspace)
 	}
+	if len(u.Edges) > 0 {
+		s.edges = append([][]byte(nil), u.Edges...)
+	}
 	if len(u.AssignedRelay) > 0 && !bytes.Equal(u.AssignedRelay, s.assigned) {
 		s.assigned = u.AssignedRelay
 		reassigned = true
@@ -241,6 +248,17 @@ func (s *State) isRelayKey(k []byte) bool {
 	defer s.mu.RUnlock()
 	for _, c := range s.relays {
 		if b, err := wire.DecodeRelayCert(c); err == nil && bytes.Equal(b.Identity, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *State) isEdgeKey(k []byte) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.edges {
+		if bytes.Equal(e, k) {
 			return true
 		}
 	}

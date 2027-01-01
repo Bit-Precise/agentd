@@ -20,6 +20,7 @@ import (
 
 	"agentd/internal/adminapi"
 	"agentd/internal/control"
+	"agentd/internal/edge"
 	"agentd/internal/identity"
 	"agentd/internal/pgtest"
 	"agentd/internal/pki"
@@ -38,19 +39,21 @@ const (
 	srvDomain  = "agentsrv.test"
 	relayName  = "relay-1"
 	relayHost  = "relay-1.agentsrv.test"
+	edgeName   = "edge-1"
 )
 
-// stack is agentserver + one agentrelay on loopback, with a dialer that maps
-// the test names to the listeners.
+// stack is agentserver + independent agentedge + pure-hub agentrelay on
+// loopback, wired via PQ gRPC ControlService (TLS 1.3 X25519MLKEM768 + ML-DSA-65).
 type stack struct {
 	t      *testing.T
 	ctx    context.Context
 	srv    *control.Server
 	admin  *adminapi.ClientWithResponses
 	relay  *relay.Server
+	edge   *edge.Server
 	roots  *x509.CertPool
 	logger *slog.Logger
-	extra  sync.Map // host -> address for origin servers
+	extra  sync.Map // host -> address for origin servers / extra relays
 }
 
 func (s *stack) dial(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -58,21 +61,29 @@ func (s *stack) dial(ctx context.Context, network, addr string) (net.Conn, error
 	if err != nil {
 		return nil, err
 	}
-	var target string
 	if v, ok := s.extra.Load(host); ok {
 		var d net.Dialer
 		return d.DialContext(ctx, network, v.(string))
 	}
+	var target string
 	switch {
 	case host == srvDomain:
-		target = s.srv.RelayAddr().String()
-	case host == relayHost || strings.HasSuffix(host, "."+srvDomain):
+		target = s.srv.GRPCAddr().String()
+	case host == relayHost:
 		target = s.relay.Addr().String()
+	case strings.HasSuffix(host, "."+srvDomain) && s.edge != nil:
+		// Public/member *.<ws>.<srvDomain> HTTP service traffic routes to agentedge!
+		target = s.edge.HTTPSAddr().String()
 	default:
-		return nil, fmt.Errorf("sim: no route to %s", host)
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, network, target)
+}
+
+func (s *stack) controlDial(ctx context.Context, addr string) (net.Conn, error) {
+	return s.dial(ctx, "tcp", addr)
 }
 
 func newStack(t *testing.T) *stack {
@@ -85,14 +96,14 @@ func newStack(t *testing.T) *stack {
 	}
 	s := &stack{t: t, ctx: ctx, logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))}
 	t.Setenv("AGENTSERVER_ADMIN_TOKEN", adminToken)
-	t.Setenv("SIM_RELAY_TOKEN", relayToken)
+	t.Setenv("SIM_BOOTSTRAP_TOKEN", relayToken)
 	cfg, err := control.ParseServerConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentserverConfiguration
 domain: ` + srvDomain + `
 listen: 127.0.0.1:0
 admin_listen: 127.0.0.1:0
-relay_join_token_env: SIM_RELAY_TOKEN
+relay_join_token_env: SIM_BOOTSTRAP_TOKEN
 tls: { mode: selfsigned }
 `))
 	if err != nil {
@@ -109,7 +120,10 @@ tls: { mode: selfsigned }
 	srvDone := make(chan struct{})
 	go func() { s.srv.Run(ctx); close(srvDone) }()
 
+	// Trust agentserver's dev self-signed CA (for workspace wildcard certs).
 	s.roots = pki.Pool(s.srv.TLS.CAPEM)
+
+	// Start pure-hub agentrelay (enrolls via ML-DSA-65 mTLS).
 	rcfg, err := relay.ParseConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
@@ -117,28 +131,64 @@ name: ` + relayName + `
 domain: ` + relayHost + `
 url: https://` + relayHost + `
 listen: 127.0.0.1:0
-control: { url: "https://` + srvDomain + `", join_token_env: SIM_RELAY_TOKEN }
+control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token_env: SIM_BOOTSTRAP_TOKEN }
 tls: { mode: selfsigned }
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
 	relayKey, _ := identity.GenerateKey()
-	if s.relay, err = relay.NewServer(rcfg, relay.Options{Logger: s.logger.With("c", "agentrelay"), Key: relayKey,
-		ControlDial: transport.Options{RootCAs: s.roots, NetDial: s.dial}}); err != nil {
+	if s.relay, err = relay.NewServer(rcfg, relay.Options{
+		Logger:        s.logger.With("c", "agentrelay"),
+		Key:           relayKey,
+		ControlCAPEM:  s.srv.ControlCAPEM(),
+		ControlDialer: s.controlDial,
+		PeerDialOpts:  transport.Options{RootCAs: s.roots, NetDial: s.dial},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	s.roots.AppendCertsFromPEM(s.relay.TLS.CAPEM)
 	relayDone := make(chan struct{})
 	go func() { s.relay.Run(ctx); close(relayDone) }()
-	t.Cleanup(func() { cancel(); <-relayDone; <-srvDone })
+
+	// Start independent stateless agentedge (enrolls via ML-DSA-65 mTLS).
+	ecfg, err := edge.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentedgeConfiguration
+name: ` + edgeName + `
+listen_https: 127.0.0.1:0
+listen_member_internal: 127.0.0.1:0
+listen_ops: 127.0.0.1:0
+control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token_env: SIM_BOOTSTRAP_TOKEN }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edgeKey, _ := identity.GenerateKey()
+	if s.edge, err = edge.NewServer(ecfg, edge.Options{
+		Logger:        s.logger.With("c", "agentedge"),
+		Key:           edgeKey,
+		ControlCAPEM:  s.srv.ControlCAPEM(),
+		ControlDialer: s.controlDial,
+		RelayDialOpts: transport.Options{RootCAs: s.roots, NetDial: s.dial},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	edgeDone := make(chan struct{})
+	go func() { s.edge.Run(ctx); close(edgeDone) }()
+
+	t.Cleanup(func() { cancel(); <-edgeDone; <-relayDone; <-srvDone })
 
 	s.admin, _ = adminapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
 		r.Header.Set("Authorization", "Bearer "+adminToken)
 		return nil
 	}))
-	s.eventually("relay registers and connects", func() bool {
+	s.eventually("relay enrolls and renews lease", func() bool {
 		ok, _ := s.srv.Coordinator.RelayConnected(relayName)
+		return ok
+	})
+	s.eventually("edge enrolls and renews lease", func() bool {
+		ok, _ := s.srv.Coordinator.EdgeConnected(edgeName)
 		return ok
 	})
 	return s
@@ -156,8 +206,6 @@ func (s *stack) eventually(what string, f func() bool) {
 	s.t.Fatalf("timed out waiting: %s", what)
 }
 
-// workspace creates a workspace on the relay and waits until the relay can
-// vouch for it (relay certificate pushed).
 func (s *stack) workspace(name string) adminapi.Workspace {
 	s.t.Helper()
 	r, err := s.admin.CreateWorkspaceWithResponse(s.ctx, adminapi.WorkspaceCreate{Name: name})
@@ -172,7 +220,6 @@ func (s *stack) httpClient() *http.Client {
 	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: s.dial, TLSClientConfig: tlsConfig(s.roots)}}
 }
 
-// relayCert fetches /.well-known/agentd for a workspace.
 func (s *stack) relayCert(base string) (*pb.RelayCert, error) {
 	resp, err := s.httpClient().Get("https://" + relayHost + "/.well-known/agentd?workspace=" + base)
 	if err != nil {

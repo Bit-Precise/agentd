@@ -1,6 +1,6 @@
 # agentd: common tasks. `make help` lists them.
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X agentd/internal/control.Version=$(VERSION) -X agentd/internal/relay.Version=$(VERSION) -X agentd/internal/agent.Version=$(VERSION)
+LDFLAGS := -s -w -X agentd/internal/control.Version=$(VERSION) -X agentd/internal/relay.Version=$(VERSION) -X agentd/internal/edge.Version=$(VERSION) -X agentd/internal/agent.Version=$(VERSION)
 GO ?= go
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 
@@ -20,8 +20,8 @@ gen: ## regenerate protobuf and admin/user API code
 web: ## build the web console (types and UI metadata come from the OpenAPI document)
 	cd web && pnpm install --frozen-lockfile && pnpm build
 
-build: ## build agentserver, agentrelay and agentd into bin/
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/agentserver ./cmd/agentrelay ./cmd/agentd
+build: ## build agentserver, agentrelay, agentedge and agentd into bin/
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/ ./cmd/agentserver ./cmd/agentrelay ./cmd/agentedge ./cmd/agentd
 
 test: ## run all tests (embedded PostgreSQL, or AGENTD_TEST_DATABASE_URL)
 	AGENTD_REQUIRE_POSTGRES=1 $(GO) test -race -count=1 ./...
@@ -39,14 +39,14 @@ fmt: ## gofmt everything
 dist: ## cross-compile all binaries into dist/
 	@for p in $(PLATFORMS); do \
 	  os=$${p%/*}; arch=$${p#*/}; ext=; [ $$os = windows ] && ext=.exe; \
-	  for c in agentd agentserver agentrelay; do \
+	  for c in agentd agentserver agentrelay agentedge; do \
 	    echo "dist/$$c-$$os-$$arch$$ext"; \
 	    CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o dist/$$c-$$os-$$arch$$ext ./cmd/$$c || exit 1; \
 	  done; \
 	done
 
-docker: ## build the three images
-	for t in agentserver agentrelay agentd; do docker build --target $$t --build-arg VERSION=$(VERSION) -t agentd/$$t:$(VERSION) . || exit 1; done
+docker: ## build the four images
+	for t in agentserver agentrelay agentedge agentd; do docker build --target $$t --build-arg VERSION=$(VERSION) -t agentd/$$t:$(VERSION) . || exit 1; done
 
 helm-lint: ## lint and render the chart
 	helm lint deploy/helm/agentd

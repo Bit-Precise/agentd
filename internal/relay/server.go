@@ -18,6 +18,7 @@ import (
 	"golang.org/x/crypto/acme"
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/ctrlclient"
 	"agentd/internal/identity"
 	"agentd/internal/tlsutil"
 	"agentd/internal/transport"
@@ -25,13 +26,15 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-// Server is a configured agentrelay process.
+// Server is a pure-hub agentrelay process (design 4.3).
+// It serves ONLY its own single-domain HTTPS endpoints (node/edge/peer
+// transports, /.well-known/agentd, /healthz) and optional STUN.
+// Workspace HTTP wildcard TLS termination lives exclusively in agentedge.
 type Server struct {
 	Config  *Config
 	Key     ed25519.PrivateKey
 	Backend *Backend
 	Hub     *Hub
-	Edge    *Edge
 	TLS     *tlsutil.Source
 
 	log      *slog.Logger
@@ -39,20 +42,21 @@ type Server struct {
 	ln       net.Listener
 	httpLn   net.Listener
 	stunPC   net.PacketConn
-	relayLn  *chanListener
 	relaySrv *http.Server
 	own      map[string]bool
 }
 
 // Options adjust NewServer for embedding (tests, sim).
 type Options struct {
-	Logger *slog.Logger
-	Key    ed25519.PrivateKey // instead of key_file
-	// ControlDial overrides how agentserver is reached (tests).
-	ControlDial transport.Options
+	Logger        *slog.Logger
+	Key           ed25519.PrivateKey // instead of key_file
+	ControlCAPEM  []byte             // ML-DSA-65 control CA PEM (overrides ca_file)
+	ControlDialer func(ctx context.Context, addr string) (net.Conn, error)
+	PeerDialOpts  transport.Options // used for SESSION_RELAY_PEER & Relay->Edge dials
 }
 
-// NewServer loads keys, prepares TLS and binds the listeners.
+// NewServer loads keys, configures ControlService gRPC client, prepares single-
+// domain TLS, and binds listeners.
 func NewServer(cfg *Config, o Options) (*Server, error) {
 	lg := o.Logger
 	if lg == nil {
@@ -83,61 +87,70 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	dial := o.ControlDial
-	if dial.RootCAs == nil {
+	peerDial := o.PeerDialOpts
+	if peerDial.RootCAs == nil {
 		pool, err := tlsutil.RootsWithExtra("AGENTD_EXTRA_ROOTS")
 		if err != nil {
 			return nil, err
 		}
-		if err := tlsutil.AddPEMFile(pool, cfg.Control.CAFile); err != nil {
-			return nil, err
-		}
-		dial.RootCAs = pool
-	}
-	var serverKey []byte
-	if cfg.Control.PublicKey != "" {
-		serverKey, _ = identity.DecodeKey(cfg.Control.PublicKey)
+		peerDial.RootCAs = pool
 	}
 	stun := ""
 	if cfg.STUN != "" {
 		_, port, _ := net.SplitHostPort(cfg.STUN)
 		stun = net.JoinHostPort(cfg.Domain, port)
 	}
-	s := &Server{Config: cfg, Key: key, TLS: src, log: lg, certs: newCertStore(), relayLn: newChanListener(), own: map[string]bool{}}
+	bootstrapTok := ""
+	if cfg.Control.BootstrapTokenEnv != "" {
+		bootstrapTok = os.Getenv(cfg.Control.BootstrapTokenEnv)
+	}
+	cc := ctrlclient.New(ctrlclient.Config{
+		Kind:           pb.ComponentKind_COMPONENT_RELAY,
+		Name:           cfg.Name,
+		DataKey:        key,
+		RelayReg:       &pb.RelayRegistration{Name: cfg.Name, Url: cfg.URL, Transports: cfg.Transports, Stun: stun},
+		GRPCAddr:       cfg.Control.GRPCAddr,
+		ServerName:     cfg.Control.ServerName,
+		AuthMode:       cfg.Control.AuthMode,
+		BootstrapToken: bootstrapTok,
+		CAPEM:          o.ControlCAPEM,
+		CAFile:         cfg.Control.CAFile,
+		CAFetchURL:     cfg.Control.CAFetchURL,
+		DialContext:    o.ControlDialer,
+		Logger:         lg,
+	})
+
+	s := &Server{Config: cfg, Key: key, TLS: src, log: lg, certs: newCertStore(), own: map[string]bool{}}
 	for _, n := range src.Names {
 		s.own[n] = true
 	}
-	s.Backend = &Backend{Key: key, ServerURL: cfg.Control.URL, ServerKey: serverKey, Transport: transport.Kind(cfg.Control.Transport), DialOpts: dial,
-		Hello: &pb.RelayRegistration{Name: cfg.Name, Url: cfg.URL, Transports: cfg.Transports, Stun: stun}, JoinToken: os.Getenv(cfg.Control.JoinTokenEnv),
-		CacheTTL: cfg.Cache.TTL, Log: lg, cache: newAnswerCache(cfg.Cache.MaxEntries)}
-	s.Backend.OnCerts = s.certs.putCerts
-	s.Backend.OnRelayCert = s.certs.putRelayCert
-	s.certs.lookup = func(ctx context.Context, base string) {
-		a, err := s.Backend.Lookup(ctx, &pb.RelayLookup{Query: &pb.RelayLookup_Cert{Cert: &pb.CertLookup{Workspace: base}}}, direct)
-		if err == nil && a.GetCerts() != nil {
-			s.certs.putCerts(a.GetCerts())
-		}
+	s.Backend = &Backend{
+		Client:   cc,
+		CacheTTL: cfg.Cache.TTL,
+		Log:      lg,
+		cache:    newAnswerCache(cfg.Cache.MaxEntries),
 	}
-	s.Hub = NewHub(key, s.Backend, lg)
-	s.Edge = newEdge(s.Hub, key, s.certs, lg)
+	s.Backend.OnRelayCert = s.certs.putRelayCert
+	s.Backend.OnRelayTLS = s.certs.putOwnTLSCert
+	s.Hub = NewHub(cfg.Name, key, s.Backend, peerDial, lg)
 
 	mux := http.NewServeMux()
 	if p := cfg.Transports["ws"]; p != "" {
-		mux.Handle(p, transport.WSHandler(s.Hub.ServeNode))
+		mux.Handle(p, transport.WSHandler(s.Hub.ServeConn))
 	}
 	if p := cfg.Transports["httpupgrade"]; p != "" {
-		mux.Handle(p, transport.UpgradeHandler(s.Hub.ServeNode))
+		mux.Handle(p, transport.UpgradeHandler(s.Hub.ServeConn))
 	}
 	if p := cfg.Transports["xhttp"]; p != "" {
-		mux.Handle(p+"/", transport.XHTTPHandler(p+"/", s.Hub.ServeNode))
+		mux.Handle(p+"/", transport.XHTTPHandler(p+"/", s.Hub.ServeConn))
 	}
 	mux.HandleFunc("/.well-known/agentd", s.wellKnown)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if !s.Backend.Connected() {
-			http.Error(w, "control session down", http.StatusServiceUnavailable)
+			http.Error(w, "control plane not enrolled", http.StatusServiceUnavailable)
 			return
 		}
-		w.Write([]byte("ok\n"))
+		_, _ = w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("/", http.NotFound)
 	s.relaySrv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
@@ -171,7 +184,7 @@ func dirOf(p string) string {
 // Addr is the bound TLS address.
 func (s *Server) Addr() net.Addr { return s.ln.Addr() }
 
-// PublicKey is the relay's public key.
+// PublicKey is the relay's Ed25519 public key.
 func (s *Server) PublicKey() []byte { return identity.Public(s.Key) }
 
 func (s *Server) wellKnown(w http.ResponseWriter, r *http.Request) {
@@ -184,17 +197,15 @@ func (s *Server) wellKnown(w http.ResponseWriter, r *http.Request) {
 	b, _ := proto.Marshal(c)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(map[string]any{
 		"relay_cert": base64.RawURLEncoding.EncodeToString(b),
 		"protocol":   map[string]int{"major": 1, "min": wire.MinorVersion, "max": wire.MinorVersion},
 		"transports": s.Config.Transports,
 	})
 }
 
-// tlsConfig dispatches by SNI: the relay's own name (or none) gets the
-// relay certificate (preferring an ACME certificate pushed by agentserver over
-// the local fallback); a served workspace's service names get its wildcard
-// certificate; anything else fails the handshake.
+// tlsConfig serves ONLY this relay's own exact domain certificate (preferring
+// the ACME certificate pushed by agentserver over the local fallback).
 func (s *Server) tlsConfig() *tls.Config {
 	own := s.TLS.TLSConfig(func(h *tls.ClientHelloInfo) *tls.Certificate {
 		name := strings.ToLower(strings.TrimSuffix(h.ServerName, "."))
@@ -203,7 +214,6 @@ func (s *Server) tlsConfig() *tls.Config {
 		}
 		return s.certs.exactCert(name)
 	})
-	edge := s.Edge.tlsConfig()
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -211,56 +221,31 @@ func (s *Server) tlsConfig() *tls.Config {
 			if sni == "" || s.own[sni] || s.TLS.IsChallenge(h) {
 				return own, nil
 			}
-			if s.certs.baseFor(sni) != "" {
-				return edge, nil
-			}
-			return nil, errors.New("unknown server name")
+			return nil, errors.New("unknown server name on pure relay")
 		},
 	}
 }
 
-func (s *Server) handleConn(raw net.Conn, cfg *tls.Config) {
-	c := tls.Server(raw, cfg)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	err := c.HandshakeContext(ctx)
-	cancel()
-	if err != nil {
-		raw.Close()
-		return
+func hostOnly(h string) string {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		h = host
 	}
-	st := c.ConnectionState()
-	if st.NegotiatedProtocol == acme.ALPNProto {
-		c.Close()
-		return
-	}
-	sni := strings.ToLower(st.ServerName)
-	if sni == "" || s.own[sni] {
-		if !s.relayLn.push(c) {
-			c.Close()
-		}
-		return
-	}
-	s.Edge.ServePublic(c)
+	return strings.TrimSuffix(strings.ToLower(h), ".")
 }
 
 // Run serves until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	go s.Backend.Run(ctx)
-	go s.Edge.sweep(ctx)
-	errc := make(chan error, 4)
-	go func() { errc <- s.relaySrv.Serve(s.relayLn) }()
-	go func() { errc <- s.Edge.run() }()
-	cfg := s.tlsConfig()
+	errc := make(chan error, 3)
+
+	tlsLn := tls.NewListener(s.ln, s.tlsConfig())
 	go func() {
-		for {
-			raw, err := s.ln.Accept()
-			if err != nil {
-				errc <- err
-				return
-			}
-			go s.handleConn(raw, cfg)
+		err := s.relaySrv.Serve(tlsLn)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+			errc <- err
 		}
 	}()
+
 	var redirect *http.Server
 	if s.httpLn != nil {
 		redirect = &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,27 +256,26 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.stunPC != nil {
 		go serveSTUN(s.stunPC)
 	}
-	s.log.Info("agentrelay running", "name", s.Config.Name, "listen", s.ln.Addr().String(), "url", s.Config.URL,
-		"identity", identity.EncodeKey(s.PublicKey()), "control", s.Config.Control.URL)
+	s.log.Info("agentrelay running (pure hub)", "name", s.Config.Name, "listen", s.ln.Addr().String(), "url", s.Config.URL,
+		"identity", identity.EncodeKey(s.PublicKey()), "control_grpc", s.Config.Control.GRPCAddr)
 	var err error
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
 	s.Hub.Shutdown()
-	s.ln.Close()
-	s.relayLn.Close()
-	s.Edge.ln.Close()
-	s.Edge.close()
-	s.relaySrv.Close()
+	_ = s.relaySrv.Close()
+	_ = s.ln.Close()
 	if redirect != nil {
-		redirect.Close()
+		_ = redirect.Close()
 	}
 	if s.stunPC != nil {
-		s.stunPC.Close()
+		_ = s.stunPC.Close()
 	}
 	if errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
 	return err
 }
+
+var _ = acme.ALPNProto

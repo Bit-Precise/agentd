@@ -33,8 +33,8 @@ type Options struct {
 	ServerKey ed25519.PrivateKey
 	Certs     *CertManager
 	Logger    *slog.Logger
-	// RelayBootstrapToken lets relays self-register with a shared secret
-	// (relay_join_token_env); empty disables it.
+	// RelayBootstrapToken lets relays and edges self-enroll with a shared
+	// bootstrap secret; empty disables shared bootstrap enrollment.
 	RelayBootstrapToken string
 	// PushDelay debounces workspace-wide pushes.
 	PushDelay time.Duration
@@ -42,7 +42,8 @@ type Options struct {
 	RelayCertTTL time.Duration
 }
 
-// Coordinator holds agentserver's runtime state on top of the store.
+// Coordinator holds stateless agentserver coordination logic on top of
+// PostgreSQL (leases, control_events + LISTEN/NOTIFY, entities).
 type Coordinator struct {
 	st        *store.Store
 	key       ed25519.PrivateKey
@@ -54,23 +55,10 @@ type Coordinator struct {
 	started   time.Time
 
 	mu          sync.Mutex
-	relays      map[string]*relayConn // by relay name
-	online      map[string]onlineNode // by node key
 	timers      map[string]*time.Timer
 	issued      map[string]time.Time // node key -> when its membership certs were last issued
 	relayIssued map[string]time.Time // relay name -> when its workspace relay certs were last pushed
-}
-
-type onlineNode struct {
-	relay string
-	ws    string
-}
-
-type relayConn struct {
-	name  string
-	key   []byte
-	since time.Time
-	send  func(*pb.ControlMessage) error
+	localWake   func()
 }
 
 // New creates a Coordinator.
@@ -84,13 +72,46 @@ func New(o Options) *Coordinator {
 	if o.RelayCertTTL == 0 {
 		o.RelayCertTTL = wire.RelayCertTTL
 	}
-	c := &Coordinator{st: o.Store, key: o.ServerKey, certs: o.Certs, log: o.Logger, bootstrap: o.RelayBootstrapToken, pushDelay: o.PushDelay, relayTTL: o.RelayCertTTL, started: time.Now(),
-		relays: map[string]*relayConn{}, online: map[string]onlineNode{}, timers: map[string]*time.Timer{}, issued: map[string]time.Time{}, relayIssued: map[string]time.Time{}}
+	c := &Coordinator{
+		st:          o.Store,
+		key:         o.ServerKey,
+		certs:       o.Certs,
+		log:         o.Logger,
+		bootstrap:   o.RelayBootstrapToken,
+		pushDelay:   o.PushDelay,
+		relayTTL:    o.RelayCertTTL,
+		started:     time.Now(),
+		timers:      map[string]*time.Timer{},
+		issued:      map[string]time.Time{},
+		relayIssued: map[string]time.Time{},
+	}
 	if c.certs != nil {
 		c.certs.onReady = c.pushCertsForWorkspace
 		c.certs.onRelayReady = c.pushRelayTLSCert
 	}
 	return c
+}
+
+func (c *Coordinator) setLocalWakeup(fn func()) {
+	c.mu.Lock()
+	c.localWake = fn
+	c.mu.Unlock()
+}
+
+func (c *Coordinator) emitEvent(ctx context.Context, targetKind, targetName, workspace string, ev *pb.WatchEvent) {
+	if c.st == nil || ev == nil {
+		return
+	}
+	if _, err := c.st.AppendControlEvent(ctx, targetKind, targetName, workspace, ev); err != nil {
+		c.log.Error("append control event", "target_kind", targetKind, "target_name", targetName, "err", err)
+		return
+	}
+	c.mu.Lock()
+	wake := c.localWake
+	c.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
 }
 
 // Store exposes the store (admin API, tests).
@@ -101,7 +122,13 @@ func (c *Coordinator) PublicKey() []byte { return c.key.Public().(ed25519.Public
 
 // ---------------------------------------------------------------- roles
 
-var roleByName = map[string]pb.Role{"ingress": pb.Role_ROLE_INGRESS, "egress": pb.Role_ROLE_EGRESS, "service": pb.Role_ROLE_SERVICE, "submitter": pb.Role_ROLE_SUBMITTER, "executor": pb.Role_ROLE_EXECUTOR}
+var roleByName = map[string]pb.Role{
+	"ingress":   pb.Role_ROLE_INGRESS,
+	"egress":    pb.Role_ROLE_EGRESS,
+	"service":   pb.Role_ROLE_SERVICE,
+	"submitter": pb.Role_ROLE_SUBMITTER,
+	"executor":  pb.Role_ROLE_EXECUTOR,
+}
 
 // AllRoles lists role names in display order.
 var AllRoles = []string{"ingress", "submitter", "egress", "service", "executor"}
@@ -123,43 +150,33 @@ func hasProviderRole(n store.Node) bool {
 	return n.HasRole("egress") || n.HasRole("service") || n.HasRole("executor")
 }
 
-// ---------------------------------------------------------------- online state
+// ---------------------------------------------------------------- online state (PostgreSQL Lease backed)
 
 func (c *Coordinator) isOnline(key []byte) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_, ok := c.online[string(key)]
+	ok, _ := c.NodeOnline(key)
 	return ok
 }
 
 func (c *Coordinator) onlineIn(ws string) [][]byte {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var out [][]byte
-	for k, o := range c.online {
-		if o.ws == ws {
-			out = append(out, []byte(k))
-		}
+	leases, err := c.st.ListActiveNodeLeases(context.Background(), ws)
+	if err != nil {
+		return nil
+	}
+	out := make([][]byte, 0, len(leases))
+	for _, l := range leases {
+		out = append(out, l.NodeKey)
 	}
 	return out
 }
 
-func (c *Coordinator) relayOf(key []byte) *relayConn {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	o, ok := c.online[string(key)]
-	if !ok {
-		return nil
-	}
-	return c.relays[o.relay]
-}
+// ---------------------------------------------------------------- delivery & broadcast
 
-// ---------------------------------------------------------------- delivery
-
-// deliver signs msg with the workspace key and hands it to the node's relay.
+// deliver signs msg with the workspace key and emits a Deliver WatchEvent to
+// the relay currently holding the node's lease.
 func (c *Coordinator) deliver(ws store.Workspace, node []byte, msg *pb.ControlMessage) {
-	rc := c.relayOf(node)
-	if rc == nil {
+	ctx := context.Background()
+	lease, err := c.st.GetNodeLease(ctx, node)
+	if err != nil {
 		return
 	}
 	s, err := wire.SignControl(ws.PrivateKey, node, msg, time.Now())
@@ -167,38 +184,57 @@ func (c *Coordinator) deliver(ws store.Workspace, node []byte, msg *pb.ControlMe
 		c.log.Error("sign control message", "err", err)
 		return
 	}
-	if err := rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_Deliver{Deliver: &pb.Deliver{Identity: node, Signed: s}}}); err != nil {
-		c.log.Debug("deliver failed", "relay", rc.name, "err", err)
-	}
+	c.emitEvent(ctx, "relay", lease.RelayName, ws.BaseDomain, &pb.WatchEvent{
+		Event: &pb.WatchEvent_Deliver{Deliver: &pb.Deliver{Identity: node, Signed: s}},
+	})
 }
 
-// invalidate tells the workspace's relay to drop cached answers.
+// invalidate tells every relay and edge to drop cached answers for ws (and
+// kicks any removed nodes from their relays).
 func (c *Coordinator) invalidate(ws store.Workspace, removed ...[]byte) {
-	c.mu.Lock()
-	conns := make([]*relayConn, 0, len(c.relays))
-	for _, rc := range c.relays {
-		conns = append(conns, rc)
-	}
-	c.mu.Unlock()
-	for _, rc := range conns {
-		_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_RelayInvalidate{RelayInvalidate: &pb.RelayInvalidate{Workspace: ws.BaseDomain, Removed: removed}}})
-	}
+	c.emitEvent(context.Background(), "all", "", ws.BaseDomain, &pb.WatchEvent{
+		Event: &pb.WatchEvent_Invalidate{Invalidate: &pb.RelayInvalidate{Workspace: ws.BaseDomain, Removed: removed}},
+	})
 }
 
-// Changed records that something in a workspace changed: relays drop their
-// caches and every online member receives a fresh Welcome (debounced).
+// Changed records that something in a workspace changed: all relays and edges
+// drop cached answers, relays get fresh RelayCerts, and online members receive
+// a fresh signed Welcome (debounced).
 func (c *Coordinator) Changed(ctx context.Context, wsName string) {
 	ws, err := c.st.GetWorkspace(ctx, wsName)
 	if err != nil {
 		return
 	}
 	c.invalidate(ws)
+	// Ensure all registered relays have a RelayCert for newly created/updated workspaces.
+	if relays, err := c.st.ListRelays(ctx); err == nil {
+		for _, r := range relays {
+			if cert, err := c.relayCert(ws, r); err == nil {
+				c.emitEvent(ctx, "relay", r.Name, ws.BaseDomain, &pb.WatchEvent{
+					Event: &pb.WatchEvent_RelayCert{RelayCert: cert},
+				})
+			}
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if t := c.timers[wsName]; t != nil {
 		t.Stop()
 	}
 	c.timers[wsName] = time.AfterFunc(c.pushDelay, func() { c.pushWelcomes(context.Background(), wsName) })
+}
+
+// NotifyAllWorkspacesChanged refreshes Welcome messages across every workspace
+// (e.g., when an independent Edge enrolls or leaves so service nodes update
+// their trusted edge key set).
+func (c *Coordinator) NotifyAllWorkspacesChanged(ctx context.Context) {
+	wss, err := c.st.ListWorkspaces(ctx)
+	if err != nil {
+		return
+	}
+	for _, ws := range wss {
+		c.Changed(ctx, ws.Name)
+	}
 }
 
 func (c *Coordinator) pushWelcomes(ctx context.Context, wsName string) {
@@ -237,6 +273,104 @@ func (c *Coordinator) presence(ctx context.Context, wsName string, key []byte, o
 // notify sends a Notice to one node.
 func (c *Coordinator) notify(ws store.Workspace, key []byte, n *pb.Notice) {
 	c.deliver(ws, key, &pb.ControlMessage{Msg: &pb.ControlMessage_Notice{Notice: n}})
+}
+
+// BuildRoster returns all registered relays and edges annotated with their live
+// PostgreSQL lease status.
+func (c *Coordinator) BuildRoster(ctx context.Context) (*pb.RosterUpdate, error) {
+	relays, err := c.st.ListRelays(ctx)
+	if err != nil {
+		return nil, err
+	}
+	relayLeases, _ := c.st.ActiveComponentLeases(ctx, "relay")
+	edges, err := c.st.ListEdges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	edgeLeases, _ := c.st.ActiveComponentLeases(ctx, "edge")
+
+	out := &pb.RosterUpdate{}
+	for _, r := range relays {
+		_, online := relayLeases[r.Name]
+		out.Relays = append(out.Relays, &pb.RelayPeerInfo{
+			Name:       r.Name,
+			PublicKey:  r.PublicKey,
+			Url:        r.URL,
+			Transports: r.Transports,
+			Stun:       r.STUN,
+			Online:     online,
+		})
+	}
+	for _, e := range edges {
+		_, online := edgeLeases[e.Name]
+		out.Edges = append(out.Edges, &pb.EdgePeerInfo{
+			Name:        e.Name,
+			PublicKey:   e.PublicKey,
+			InternalUrl: e.InternalURL,
+			Online:      online,
+		})
+	}
+	return out, nil
+}
+
+// BroadcastRoster pushes the latest relay & edge roster to every watching component.
+func (c *Coordinator) BroadcastRoster(ctx context.Context) {
+	roster, err := c.BuildRoster(ctx)
+	if err != nil {
+		return
+	}
+	c.emitEvent(ctx, "all", "", "", &pb.WatchEvent{
+		Event: &pb.WatchEvent_Roster{Roster: roster},
+	})
+}
+
+// ApplyRelayLease reconciles a relay's reported online nodes into PostgreSQL,
+// notifies other workspace members of presence changes, and kicks stale
+// sessions when a node migrates between relays.
+func (c *Coordinator) ApplyRelayLease(ctx context.Context, relayName string, ttl time.Duration, fullSync bool, allKeys, newlyOnline, newlyOffline [][]byte) {
+	becameOn, becameOff, movedFrom, err := c.st.SyncRelayNodeLeases(ctx, relayName, ttl, fullSync, allKeys, newlyOnline, newlyOffline)
+	if err != nil {
+		c.log.Error("sync relay node leases", "relay", relayName, "err", err)
+		return
+	}
+	for _, k := range becameOn {
+		n, ws, err := c.st.GetNodeByKey(ctx, k)
+		if err != nil {
+			continue
+		}
+		_ = c.st.TouchNode(ctx, k)
+		c.log.Info("node online", "workspace", ws.Name, "node", n.Name, "relay", relayName)
+		c.presence(ctx, ws.Name, k, true)
+		c.invalidate(ws)
+	}
+	for _, k := range becameOff {
+		_, ws, err := c.st.GetNodeByKey(ctx, k)
+		if err != nil {
+			continue
+		}
+		_ = c.st.TouchNode(ctx, k)
+		c.presence(ctx, ws.Name, k, false)
+		c.invalidate(ws)
+	}
+	// When a node migrated from oldRelay to relayName, tell oldRelay to drop
+	// the stale session and broadcast cache invalidation so Edge/Relays learn
+	// the new target_relay immediately.
+	for oldRelay, keys := range movedFrom {
+		byWS := map[string][][]byte{}
+		for _, k := range keys {
+			if _, ws, err := c.st.GetNodeByKey(ctx, k); err == nil {
+				byWS[ws.BaseDomain] = append(byWS[ws.BaseDomain], k)
+			}
+		}
+		for wsDomain, wsKeys := range byWS {
+			c.emitEvent(ctx, "relay", oldRelay, wsDomain, &pb.WatchEvent{
+				Event: &pb.WatchEvent_Invalidate{Invalidate: &pb.RelayInvalidate{Workspace: wsDomain, Removed: wsKeys}},
+			})
+			c.emitEvent(ctx, "all", "", wsDomain, &pb.WatchEvent{
+				Event: &pb.WatchEvent_Invalidate{Invalidate: &pb.RelayInvalidate{Workspace: wsDomain}},
+			})
+		}
+	}
 }
 
 // ---------------------------------------------------------------- welcome
@@ -376,8 +510,15 @@ func (c *Coordinator) relayCert(ws store.Workspace, r store.Relay) (*pb.RelayCer
 	for k, p := range tr {
 		urls[k] = base + p
 	}
-	return wire.IssueRelayCert(ws.PrivateKey, &pb.RelayCertBody{Identity: r.PublicKey, Name: r.Name, Urls: urls, Stun: r.STUN,
-		IssuedAt: uint64(now.Unix()), ExpiresAt: uint64(now.Add(c.relayTTL).Unix()), Workspace: ws.BaseDomain})
+	return wire.IssueRelayCert(ws.PrivateKey, &pb.RelayCertBody{
+		Identity:  r.PublicKey,
+		Name:      r.Name,
+		Urls:      urls,
+		Stun:      r.STUN,
+		IssuedAt:  uint64(now.Unix()),
+		ExpiresAt: uint64(now.Add(c.relayTTL).Unix()),
+		Workspace: ws.BaseDomain,
+	})
 }
 
 func groupsOf(groups []store.Group, node string) []string {
@@ -393,6 +534,8 @@ func groupsOf(groups []store.Group, node string) []string {
 }
 
 // buildWelcome assembles the full state for one node (protocol 5.2).
+// Trusted independent Edge public keys are placed in Welcome.Edges and NEVER
+// mixed into Welcome.Relays.
 func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n store.Node) (*pb.Welcome, error) {
 	nodes, err := c.st.ListNodes(ctx, ws.Name)
 	if err != nil {
@@ -410,7 +553,13 @@ func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n st
 	dir := &pb.Directory{Version: ws.DirectoryVersion, WorkspaceIdentity: ws.PublicKey}
 	for _, m := range nodes {
 		keyOf[m.Name] = m.PublicKey
-		dir.Members = append(dir.Members, &pb.Member{Identity: m.PublicKey, Name: m.Name, RoleCaps: pbRoles(m.RoleCaps), Online: c.isOnline(m.PublicKey), JoinedAt: uint64(m.JoinedAt.Unix())})
+		dir.Members = append(dir.Members, &pb.Member{
+			Identity: m.PublicKey,
+			Name:     m.Name,
+			RoleCaps: pbRoles(m.RoleCaps),
+			Online:   c.isOnline(m.PublicKey),
+			JoinedAt: uint64(m.JoinedAt.Unix()),
+		})
 	}
 	for _, g := range groups {
 		pg := &pb.Group{Identity: g.PublicKey, Name: g.Name}
@@ -437,7 +586,12 @@ func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n st
 	if n.HasRole("submitter") {
 		for _, m := range nodes {
 			if m.Executor != nil && m.HasRole("executor") {
-				w.Executors = append(w.Executors, &pb.ExecutorInfo{Identity: m.PublicKey, Description: m.Executor.Description, Tools: m.Executor.Tools, Online: c.isOnline(m.PublicKey)})
+				w.Executors = append(w.Executors, &pb.ExecutorInfo{
+					Identity:    m.PublicKey,
+					Description: m.Executor.Description,
+					Tools:       m.Executor.Tools,
+					Online:      c.isOnline(m.PublicKey),
+				})
 			}
 		}
 	}
@@ -454,6 +608,11 @@ func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n st
 			}
 		}
 	}
+	if edges, err := c.st.ListEdges(ctx); err == nil {
+		for _, e := range edges {
+			w.Edges = append(w.Edges, e.PublicKey)
+		}
+	}
 	return w, nil
 }
 
@@ -466,119 +625,12 @@ func (c *Coordinator) signedWelcome(ctx context.Context, ws store.Workspace, n s
 	return wire.SignControl(ws.PrivateKey, n.PublicKey, &pb.ControlMessage{Msg: &pb.ControlMessage_Welcome{Welcome: w}}, time.Now())
 }
 
-// ---------------------------------------------------------------- relays
-
-func (c *Coordinator) registerRelay(rc *relayConn) {
-	c.mu.Lock()
-	old := c.relays[rc.name]
-	c.relays[rc.name] = rc
-	c.mu.Unlock()
-	_ = old
-	ctx := context.Background()
-	_ = c.st.TouchRelay(ctx, rc.name)
-	c.pushRelayState(ctx, rc.name)
-}
-
-func (c *Coordinator) unregisterRelay(rc *relayConn) {
-	c.mu.Lock()
-	if c.relays[rc.name] != rc {
-		c.mu.Unlock()
-		return
-	}
-	delete(c.relays, rc.name)
-	var gone []onlineNode
-	var keys [][]byte
-	for k, o := range c.online {
-		if o.relay == rc.name {
-			gone = append(gone, o)
-			keys = append(keys, []byte(k))
-			delete(c.online, k)
-		}
-	}
-	c.mu.Unlock()
-	for i, o := range gone {
-		c.presence(context.Background(), o.ws, keys[i], false)
-	}
-}
+// ---------------------------------------------------------------- certificates push (strict group isolation)
 
 // errNoRelay means no relay is registered yet.
 var errNoRelay = errors.New("no relay is registered; start an agentrelay and let it register first")
 
-// pickRelay chooses the relay of a new workspace (design 5.9): among the
-// connected relays, or among all registered ones when none is connected, the
-// one serving the fewest workspaces; the name breaks ties.
-func (c *Coordinator) pickRelay(ctx context.Context) (string, error) {
-	relays, err := c.st.ListRelays(ctx) // ordered by name
-	if err != nil {
-		return "", err
-	}
-	if len(relays) == 0 {
-		return "", errNoRelay
-	}
-	load, err := c.st.RelayLoads(ctx)
-	if err != nil {
-		return "", err
-	}
-	c.mu.Lock()
-	connected := make(map[string]bool, len(c.relays))
-	for name := range c.relays {
-		connected[name] = true
-	}
-	c.mu.Unlock()
-	best := relays[0].Name
-	for _, r := range relays[1:] {
-		switch {
-		case connected[r.Name] != connected[best]:
-			if connected[r.Name] {
-				best = r.Name
-			}
-		case load[r.Name] < load[best]:
-			best = r.Name
-		}
-	}
-	return best, nil
-}
-
-// pushRelayState sends a relay its certificates for every assigned workspace.
-func (c *Coordinator) pushRelayState(ctx context.Context, relayName string) {
-	c.mu.Lock()
-	rc := c.relays[relayName]
-	c.mu.Unlock()
-	if rc == nil {
-		return
-	}
-	r, err := c.st.GetRelay(ctx, relayName)
-	if err != nil {
-		return
-	}
-	wss, err := c.st.ListWorkspaces(ctx)
-	if err != nil {
-		return
-	}
-	certs := &pb.WorkspaceCerts{}
-	for _, ws := range wss {
-		if cert, err := c.relayCert(ws, r); err == nil {
-			_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_RelayCert{RelayCert: cert}})
-		}
-		if wc := c.workspaceCert(ctx, ws); wc != nil {
-			certs.Certs = append(certs.Certs, wc)
-		}
-	}
-	if wc := c.relayTLSCert(ctx, r); wc != nil {
-		certs.Certs = append(certs.Certs, wc)
-	}
-	if len(certs.Certs) > 0 {
-		_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_WorkspaceCerts{WorkspaceCerts: certs}})
-	}
-	c.mu.Lock()
-	c.relayIssued[relayName] = time.Now()
-	c.mu.Unlock()
-	if c.certs != nil {
-		c.certs.EnsureRelay(ctx, r, false)
-	}
-}
-
-func (c *Coordinator) relayTLSCert(ctx context.Context, r store.Relay) *pb.WorkspaceCert {
+func (c *Coordinator) relayTLSCertEvent(ctx context.Context, r store.Relay) *pb.RelayTLSCertEvent {
 	if c.certs == nil {
 		return nil
 	}
@@ -594,25 +646,23 @@ func (c *Coordinator) relayTLSCert(ctx context.Context, r store.Relay) *pb.Works
 	if cert.NotAfter != nil {
 		exp = uint64(cert.NotAfter.Unix())
 	}
-	return &pb.WorkspaceCert{Workspace: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
+	return &pb.RelayTLSCertEvent{Host: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
 }
 
-func (c *Coordinator) pushRelayTLSCert(_ context.Context, relayName, host string, cert *RelayTLSCert) {
+// pushRelayTLSCert emits a RelayTLSCertEvent targeted ONLY to relayName.
+func (c *Coordinator) pushRelayTLSCert(ctx context.Context, relayName, host string, cert *RelayTLSCert) {
 	if cert == nil || len(cert.ChainPEM) == 0 || len(cert.KeyPEM) == 0 {
-		return
-	}
-	c.mu.Lock()
-	rc := c.relays[relayName]
-	c.mu.Unlock()
-	if rc == nil {
 		return
 	}
 	var exp uint64
 	if cert.NotAfter != nil {
 		exp = uint64(cert.NotAfter.Unix())
 	}
-	wc := &pb.WorkspaceCert{Workspace: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
-	_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_WorkspaceCerts{WorkspaceCerts: &pb.WorkspaceCerts{Certs: []*pb.WorkspaceCert{wc}}}})
+	c.emitEvent(ctx, "relay", relayName, "", &pb.WatchEvent{
+		Event: &pb.WatchEvent_RelayTlsCert{RelayTlsCert: &pb.RelayTLSCertEvent{
+			Host: host, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp,
+		}},
+	})
 }
 
 func (c *Coordinator) workspaceCert(ctx context.Context, ws store.Workspace) *pb.WorkspaceCert {
@@ -627,58 +677,23 @@ func (c *Coordinator) workspaceCert(ctx context.Context, ws store.Workspace) *pb
 	return &pb.WorkspaceCert{Workspace: ws.BaseDomain, CertChainPem: cert.ChainPEM, KeyPem: cert.KeyPEM, ExpiresAt: exp}
 }
 
+// pushCertsForWorkspace emits WorkspaceCerts ONLY to system:edges — NEVER to
+// system:relays.
 func (c *Coordinator) pushCertsForWorkspace(ctx context.Context, wsName string) {
 	ws, err := c.st.GetWorkspace(ctx, wsName)
 	if err != nil {
 		return
 	}
 	if wc := c.workspaceCert(ctx, ws); wc != nil {
-		c.mu.Lock()
-		conns := make([]*relayConn, 0, len(c.relays))
-		for _, rc := range c.relays {
-			conns = append(conns, rc)
-		}
-		c.mu.Unlock()
-		for _, rc := range conns {
-			_ = rc.send(&pb.ControlMessage{Msg: &pb.ControlMessage_WorkspaceCerts{WorkspaceCerts: &pb.WorkspaceCerts{Certs: []*pb.WorkspaceCert{wc}}}})
-		}
+		c.emitEvent(ctx, "edge", "", ws.BaseDomain, &pb.WatchEvent{
+			Event: &pb.WatchEvent_WorkspaceCerts{WorkspaceCerts: &pb.WorkspaceCerts{Certs: []*pb.WorkspaceCert{wc}}},
+		})
 	}
 	c.Changed(ctx, wsName) // services may turn ready
 }
 
-// handlePresence applies a relay's RelayPresence.
-func (c *Coordinator) handlePresence(ctx context.Context, relay string, p *pb.RelayPresence) {
-	for _, k := range p.Online {
-		n, ws, err := c.st.GetNodeByKey(ctx, k)
-		if err != nil {
-			continue
-		}
-		c.mu.Lock()
-		_, was := c.online[string(k)]
-		c.online[string(k)] = onlineNode{relay: relay, ws: ws.Name}
-		c.mu.Unlock()
-		_ = c.st.TouchNode(ctx, k)
-		if !was {
-			c.log.Info("node online", "workspace", ws.Name, "node", n.Name, "relay", relay)
-			c.presence(ctx, ws.Name, k, true)
-		}
-	}
-	for _, k := range p.Offline {
-		c.mu.Lock()
-		o, was := c.online[string(k)]
-		if was && o.relay == relay {
-			delete(c.online, string(k))
-		}
-		c.mu.Unlock()
-		if was && o.relay == relay {
-			_ = c.st.TouchNode(ctx, k)
-			c.presence(ctx, o.ws, k, false)
-		}
-	}
-}
-
 // RenewLoop re-issues membership certificates and relay identity certificates
-// before they expire.
+// before they expire, and prunes expired control_events.
 func (c *Coordinator) RenewLoop(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
@@ -688,63 +703,104 @@ func (c *Coordinator) RenewLoop(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		c.mu.Lock()
-		var due [][]byte
-		for k := range c.online {
-			if time.Since(c.issued[k]) > wire.MembershipTTL-wire.MembershipRenew {
-				due = append(due, []byte(k))
+		leases, err := c.st.ListActiveNodeLeases(ctx, "")
+		if err == nil {
+			c.mu.Lock()
+			var due [][]byte
+			for _, l := range leases {
+				if time.Since(c.issued[string(l.NodeKey)]) > wire.MembershipTTL-wire.MembershipRenew {
+					due = append(due, l.NodeKey)
+				}
+			}
+			c.mu.Unlock()
+			for _, k := range due {
+				n, ws, err := c.st.GetNodeByKey(ctx, k)
+				if err != nil {
+					continue
+				}
+				groups, _ := c.st.ListGroups(ctx, ws.Name)
+				certs := c.memberships(ctx, ws, n, groups)
+				c.deliver(ws, k, &pb.ControlMessage{Msg: &pb.ControlMessage_Update{Update: &pb.Update{Memberships: certs}}})
 			}
 		}
-		var dueRelays []string
 		relayRenewAfter := c.relayTTL / 2
 		if relayRenewAfter <= 0 {
 			relayRenewAfter = 12 * time.Hour
 		}
-		for name := range c.relays {
-			if time.Since(c.relayIssued[name]) >= relayRenewAfter {
-				dueRelays = append(dueRelays, name)
+		if relayLeases, err := c.st.ActiveComponentLeases(ctx, "relay"); err == nil {
+			wss, _ := c.st.ListWorkspaces(ctx)
+			for name := range relayLeases {
+				c.mu.Lock()
+				due := time.Since(c.relayIssued[name]) >= relayRenewAfter
+				c.mu.Unlock()
+				if !due {
+					continue
+				}
+				r, err := c.st.GetRelay(ctx, name)
+				if err != nil {
+					continue
+				}
+				for _, ws := range wss {
+					if cert, err := c.relayCert(ws, r); err == nil {
+						c.emitEvent(ctx, "relay", name, ws.BaseDomain, &pb.WatchEvent{
+							Event: &pb.WatchEvent_RelayCert{RelayCert: cert},
+						})
+					}
+				}
+				c.mu.Lock()
+				c.relayIssued[name] = time.Now()
+				c.mu.Unlock()
 			}
 		}
-		c.mu.Unlock()
-		for _, k := range due {
-			n, ws, err := c.st.GetNodeByKey(ctx, k)
-			if err != nil {
-				continue
-			}
-			groups, _ := c.st.ListGroups(ctx, ws.Name)
-			certs := c.memberships(ctx, ws, n, groups)
-			c.deliver(ws, k, &pb.ControlMessage{Msg: &pb.ControlMessage_Update{Update: &pb.Update{Memberships: certs}}})
-		}
-		for _, name := range dueRelays {
-			c.pushRelayState(ctx, name)
-		}
+		_ = c.st.PruneControlEvents(ctx, 15*time.Minute)
 	}
 }
 
-// Stats summarises runtime state for the admin API.
+// Stats summarises runtime state from PostgreSQL leases for the admin API.
 func (c *Coordinator) Stats() (relays int, online int, uptime time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.relays), len(c.online), time.Since(c.started)
+	ctx := context.Background()
+	if rl, err := c.st.ActiveComponentLeases(ctx, "relay"); err == nil {
+		relays = len(rl)
+	}
+	if nl, err := c.st.ListActiveNodeLeases(ctx, ""); err == nil {
+		online = len(nl)
+	}
+	return relays, online, time.Since(c.started)
 }
 
-// RelayConnected reports whether a relay session is up and since when.
+// RelayConnected reports whether a relay has an active lease in PostgreSQL.
 func (c *Coordinator) RelayConnected(name string) (bool, time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	rc := c.relays[name]
-	if rc == nil {
+	rl, err := c.st.ActiveComponentLeases(context.Background(), "relay")
+	if err != nil {
 		return false, time.Time{}
 	}
-	return true, rc.since
+	l, ok := rl[name]
+	if !ok {
+		return false, time.Time{}
+	}
+	return true, l.UpdatedAt
 }
 
-// NodeOnline reports whether a node is online and via which relay.
+// EdgeConnected reports whether an edge has an active lease in PostgreSQL.
+func (c *Coordinator) EdgeConnected(name string) (bool, time.Time) {
+	el, err := c.st.ActiveComponentLeases(context.Background(), "edge")
+	if err != nil {
+		return false, time.Time{}
+	}
+	l, ok := el[name]
+	if !ok {
+		return false, time.Time{}
+	}
+	return true, l.UpdatedAt
+}
+
+// NodeOnline reports whether a node holds an active lease and via which relay.
 func (c *Coordinator) NodeOnline(key []byte) (bool, string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	o, ok := c.online[string(key)]
-	return ok, o.relay
+	l, err := c.st.GetNodeLease(context.Background(), key)
+	if err != nil {
+		return false, ""
+	}
+	return true, l.RelayName
 }
 
 // OnlineCount counts online nodes of a workspace.

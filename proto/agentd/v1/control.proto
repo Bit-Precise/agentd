@@ -1,0 +1,127 @@
+// agentd 控制面内部 gRPC 协议 v1（Relay / Edge → agentserver）。
+// 传输层强制 TLS 1.3 + X25519MLKEM768，认证采用 Kubernetes 风格的 ML-DSA-65
+// Bootstrap → CSR mTLS 或短期签名 Bearer Token，按 system:relays / system:edges 硬隔离。
+
+syntax = "proto3";
+
+package agentd.v1;
+
+option go_package = "agentd/internal/wire/pb;pb";
+
+import "agentd/v1/wire.proto";
+
+enum ComponentKind {
+  COMPONENT_UNSPECIFIED = 0;
+  COMPONENT_RELAY = 1;
+  COMPONENT_EDGE = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap & 凭证轮换（Enroll）
+// ---------------------------------------------------------------------------
+
+message EnrollRequest {
+  ComponentKind kind = 1;
+  string name = 2;                         // Relay 或 Edge 唯一名称（RFC 1123 label）
+  bytes csr_der = 3;                       // 本地生成的 ML-DSA-65 PKCS#10 CSR（DER）
+  bytes data_public_key = 4;               // 组件的数据面 Ed25519 公钥（用于 Noise_IK 与 StreamOpen）
+  RelayRegistration relay = 5;             // kind == COMPONENT_RELAY 时填写
+  EdgeRegistration edge = 6;               // kind == COMPONENT_EDGE 时填写
+  bool issue_bearer = 7;                   // true 时同时签发短期 ML-DSA-65 Bearer Token（七层 GRPCRoute 模式）
+}
+
+message EdgeRegistration {
+  string name = 1;
+  string internal_url = 2;                 // 供受信任 Relay 转交成员 HTTP 流的内部 HTTPS/HTTP 入口地址
+}
+
+message EnrollResponse {
+  string spiffe_id = 1;                    // spiffe://<domain>/relay/<name> 或 spiffe://<domain>/edge/<name>
+  bytes cert_pem = 2;                      // 控制面 ML-DSA-65 CA 签发的短期客户端证书（PEM）
+  bytes ca_cert_pem = 3;                   // 控制面 ML-DSA-65 CA 根证书（PEM）
+  uint64 cert_expires_at = 4;              // Unix 秒
+  string bearer_token = 5;                 // 短期 ML-DSA-65 签名 Bearer Token（按需签发）
+  uint64 bearer_expires_at = 6;            // Unix 秒
+}
+
+// ---------------------------------------------------------------------------
+// 无状态查询、上报与租约（Lookup / ReportNodeMessage / RenewLease）
+// ---------------------------------------------------------------------------
+
+message ReportAck {
+  Status status = 1;
+  string message = 2;
+}
+
+message LeaseRequest {
+  ComponentKind kind = 1;
+  string name = 2;
+  uint32 ttl_seconds = 3;                  // 建议租约时长，默认 30s
+  repeated bytes online_nodes = 4;         // 仅 Relay：当前本机在线节点的 Ed25519 公钥全量快照
+  bool full_sync = 5;                      // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
+  repeated bytes newly_online = 6;         // 增量上线节点
+  repeated bytes newly_offline = 7;        // 增量下线节点
+}
+
+message LeaseResponse {
+  uint64 server_time = 1;
+  uint32 granted_ttl_seconds = 2;
+}
+
+// ---------------------------------------------------------------------------
+// 声明式事件流（Watch）
+// ---------------------------------------------------------------------------
+
+message WatchRequest {
+  ComponentKind kind = 1;
+  string name = 2;
+  uint64 since_version = 3;                // 断线重连或切到其他 agentserver 副本时续订的起始版本号
+}
+
+message RelayPeerInfo {
+  string name = 1;
+  bytes public_key = 2;                    // Relay 的 Ed25519 数据面公钥
+  string url = 3;                          // https://<relay-domain>
+  map<string, string> transports = 4;
+  string stun = 5;
+  bool online = 6;
+}
+
+message EdgePeerInfo {
+  string name = 1;
+  bytes public_key = 2;                    // Edge 的 Ed25519 数据面公钥
+  string internal_url = 3;                 // 供 Relay 转发成员 HTTP 流使用的内部接入地址
+  bool online = 4;
+}
+
+message RosterUpdate {
+  repeated RelayPeerInfo relays = 1;
+  repeated EdgePeerInfo edges = 2;
+}
+
+message RelayTLSCertEvent {
+  string host = 1;
+  bytes cert_chain_pem = 2;
+  bytes key_pem = 3;
+  uint64 expires_at = 4;
+}
+
+message WatchEvent {
+  uint64 version = 1;                      // 全局单调递增事件版本号
+  oneof event {
+    RelayInvalidate invalidate = 10;       // 清理缓存与踢掉被吊销节点
+    Deliver deliver = 11;                  // 仅 Relay：送达给本机在线节点的签名控制消息
+    WorkspaceCerts workspace_certs = 12;   // 仅 Edge：Workspace 通配证书 *.<ws>（system:relays 硬禁止接收）
+    RelayCert relay_cert = 13;             // 仅 Relay：本 Relay 在某 Workspace 的身份证书
+    RelayTLSCertEvent relay_tls_cert = 14; // 仅 Relay：本 Relay 自身单域名公网 TLS 证书
+    RosterUpdate roster = 15;              // 在线 Relay / Edge 名册更新
+  }
+}
+
+service ControlService {
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+  rpc Lookup(RelayLookup) returns (RelayAnswer);
+  rpc ReportNodeMessage(NodeMessage) returns (ReportAck);
+  rpc RenewLease(LeaseRequest) returns (LeaseResponse);
+  rpc Watch(WatchRequest) returns (stream WatchEvent);
+}

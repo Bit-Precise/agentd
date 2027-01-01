@@ -120,7 +120,7 @@ name: ` + relayName + `
 domain: ` + relayHost + `
 url: https://` + relayHost + `
 listen: 127.0.0.1:0
-control: { url: "https://` + srvDomain + `", join_token_env: SIM_RELAY_TOKEN }
+control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token_env: SIM_RELAY_TOKEN }
 tls: { mode: selfsigned }
 `))
 	if err != nil {
@@ -128,8 +128,10 @@ tls: { mode: selfsigned }
 	}
 	relayKey, _ := identity.GenerateKey()
 	if s.relay, err = relay.NewServer(rcfg, relay.Options{
-		Key:         relayKey,
-		ControlDial: transport.Options{RootCAs: s.roots, NetDial: s.dial},
+		Key:           relayKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: s.controlDial,
+		PeerDialOpts:  transport.Options{RootCAs: s.roots, NetDial: s.dial},
 	}); err != nil {
 		t.Fatal(err)
 	}

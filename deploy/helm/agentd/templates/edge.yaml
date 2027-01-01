@@ -1,0 +1,115 @@
+{{- if .Values.edge.enabled }}
+{{- $full := include "agentd.fullname" . -}}
+{{- $e := .Values.edge -}}
+{{- $name := printf "%s-edge" $full -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentedge
+data:
+  config.yaml: |
+    apiVersion: agentd/v1
+    kind: AgentedgeConfiguration
+    listen_https: ":8443"
+    listen_member_internal: ":8444"
+    internal_url: {{ printf "%s.%s.svc:%v" $name .Release.Namespace $e.service.memberPort | quote }}
+    listen_ops: ":9090"
+    control:
+      grpc_addr: {{ printf "%s:%v" (include "agentd.serverHost" .) .Values.agentserver.service.relayPort | quote }}
+      auth_mode: {{ default "mtls" $e.authMode }}
+      ca_fetch_url: {{ printf "http://%s:%v/.well-known/control-ca.pem" (include "agentd.serverHost" .) .Values.agentserver.service.adminPort | quote }}
+      bootstrap_token_env: AGENTEDGE_BOOTSTRAP_TOKEN
+    log: { level: {{ .Values.agentserver.log.level }}, format: {{ .Values.agentserver.log.format }} }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentedge
+spec:
+  replicas: {{ default 2 $e.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: agentedge }
+  template:
+    metadata:
+      labels: {{- include "agentd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: agentedge
+      annotations:
+        checksum/config: {{ printf "%v" $e | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: agentedge
+          image: {{ include "agentd.image" (list . "agentedge") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run", "-c", "/etc/agentedge/config.yaml"]
+          env:
+            - { name: AGENTEDGE_BOOTSTRAP_TOKEN, valueFrom: { secretKeyRef: { name: {{ include "agentd.serverSecret" . }}, key: relay-join-token } } }
+          ports:
+            - { name: https, containerPort: 8443 }
+            - { name: member, containerPort: 8444 }
+            - { name: ops, containerPort: 9090 }
+          readinessProbe: { httpGet: { path: /readyz, port: ops }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: ops }, initialDelaySeconds: 10, periodSeconds: 20 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/agentedge/config.yaml, subPath: config.yaml }
+          resources: {{- toYaml ($e.resources | default dict) | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumes:
+        - { name: config, configMap: { name: {{ $name }} } }
+      {{- with $e.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $e.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $e.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentedge
+  {{- with $e.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $e.service.type }}
+  selector: { app.kubernetes.io/instance: {{ .Release.Name }}, app.kubernetes.io/component: agentedge }
+  ports:
+    - { name: https, port: {{ $e.service.httpsPort }}, targetPort: https, protocol: TCP }
+    - { name: member, port: {{ $e.service.memberPort }}, targetPort: member, protocol: TCP }
+    - { name: ops, port: {{ $e.service.opsPort }}, targetPort: ops, protocol: TCP }
+{{- if $e.tlsRoute.enabled }}
+{{- if not $e.tlsRoute.parentRefs }}{{ fail "edge.tlsRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+{{- $tlsHosts := default (list (printf "*.*.%s" .Values.domain)) $e.tlsRoute.hostnames }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentedge
+    {{- with $e.tlsRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with $e.tlsRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson $tlsHosts }}
+  parentRefs: {{ toYaml $e.tlsRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: {{ $e.service.httpsPort }}
+{{- end }}
+{{- end }}

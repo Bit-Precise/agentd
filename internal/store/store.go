@@ -266,7 +266,7 @@ func (s *Store) SetCA(ctx context.Context, certPEM, keyPEM []byte) error {
 }
 
 // backupTables lists the tables exported by Backup, parents first.
-var backupTables = []string{"schema_migrations", "server_state", "ca", "instance_settings", "users", "user_identities", "relays", "relay_tokens", "workspaces", "workspace_members", "join_tokens", "nodes",
+var backupTables = []string{"schema_migrations", "server_state", "control_ca", "ca", "instance_settings", "users", "user_identities", "relays", "edges", "relay_tokens", "workspaces", "workspace_members", "join_tokens", "nodes",
 	"groups", "group_members", "routes", "policies", "services", "certs", "revocations", "acme_accounts", "autocert_cache", "audit_events"}
 
 // Backup writes every table as JSON lines {"table":…,"row":…}. Private keys
