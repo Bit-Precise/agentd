@@ -4195,7 +4195,18 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "relay 公网域名；必须命中一个 status=ready 的 InstanceDomain"
+            "description": "relay 公网域名；可写纯主机名或带端口（如 `relay.nj.cs.ac.cn:10062`），域名部分必须命中一个 status=ready 的 InstanceDomain"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "可选对外 HTTPS 端口（默认 443；非 443 时生成的 url 自动带 `:port`，如 `https://relay.nj.cs.ac.cn:10062`）"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致"
           },
           "transports": {
             "type": "object",
@@ -4488,6 +4499,141 @@ export const meta: Meta = {
       ],
       "query": [],
       "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "domain",
+          "url",
+          "status",
+          "connected",
+          "ready"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "registering",
+              "cert_pending",
+              "active",
+              "draining",
+              "disabled",
+              "failed",
+              "deleted"
+            ],
+            "$name": "RelayStatus"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "url": {
+            "type": "string",
+            "description": "基础 URL，如 `https://relay-hk.agentsrv.example.com`"
+          },
+          "transports": {
+            "type": "object",
+            "description": "transport 名 → 路径",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "example": {
+              "ws": "/ws",
+              "xhttp": "/x",
+              "httpupgrade": "/up"
+            }
+          },
+          "stun": {
+            "type": "string",
+            "description": "host:port"
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "relay 控制面会话是否在线"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "connected_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "nodes_online": {
+            "type": "integer"
+          }
+        },
+        "$name": "Relay"
+      }
+    },
+    "updateRelay": {
+      "id": "updateRelay",
+      "method": "PUT",
+      "path": "/relays/{relayId}",
+      "tag": "relays",
+      "summary": "更新 relay 地址与端口",
+      "description": "更新 relay 的对外域名/端口（`port` 或 `url`）、传输路径或 STUN 地址，并自动向所有在线 relay 与 workspace 刷新广播路由。",
+      "pathParams": [
+        "relayId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "properties": {
+          "domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选更新 relay 公网域名（支持带端口 `host:port`）；域名部分必须命中一个 status=ready 的 InstanceDomain"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "可选更新对外 HTTPS 端口（传 443 恢复默认无端口 URL，非 443 时生成 `https://<domain>:<port>`）"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致"
+          },
+          "transports": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "stun": {
+            "type": "string"
+          }
+        },
+        "$name": "RelayUpdate"
+      },
+      "bodyRequired": true,
       "response": {
         "type": "object",
         "required": [
@@ -5820,6 +5966,7 @@ export const meta: Meta = {
       "remove": "removeRelay",
       "itemActions": [
         "createRelayToken",
+        "updateRelay",
         "listRelayCerts"
       ],
       "collectionActions": [],

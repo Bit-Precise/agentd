@@ -306,9 +306,38 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	}
 	if rNJ, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{
 		Name:   "relay-nj",
-		Domain: "relay.nj.cs.ac.cn",
+		Domain: "relay.nj.cs.ac.cn:10062",
 	}); err != nil || rNJ.JSON201 == nil || rNJ.JSON201.JoinToken == "" {
 		t.Fatalf("register relay under nj.cs.ac.cn: %v %s", err, rNJ.Body)
+	} else if rNJ.JSON201.Domain != "relay.nj.cs.ac.cn" || rNJ.JSON201.Url != "https://relay.nj.cs.ac.cn:10062" {
+		t.Fatalf("relay-nj expected domain=relay.nj.cs.ac.cn url=https://relay.nj.cs.ac.cn:10062, got domain=%q url=%q", rNJ.JSON201.Domain, rNJ.JSON201.Url)
+	}
+
+	// Update relay-nj port via PUT /relays/{relayId} (e.g. switch to :7443, then back to 443).
+	bjPort := 7443
+	if upd, err := cl.UpdateRelayWithResponse(ctx, "relay-nj", adminapi.RelayUpdate{Port: &bjPort}); err != nil || upd.JSON200 == nil {
+		t.Fatalf("update relay-nj port: %v %s", err, upd.Body)
+	} else if upd.JSON200.Domain != "relay.nj.cs.ac.cn" || upd.JSON200.Url != "https://relay.nj.cs.ac.cn:7443" {
+		t.Fatalf("updated relay-nj expected url=https://relay.nj.cs.ac.cn:7443, got domain=%q url=%q", upd.JSON200.Domain, upd.JSON200.Url)
+	}
+	// Updating unrelated field (stun) must preserve the custom port.
+	stunVal := "relay.nj.cs.ac.cn:3478"
+	if upd, err := cl.UpdateRelayWithResponse(ctx, "relay-nj", adminapi.RelayUpdate{Stun: &stunVal}); err != nil || upd.JSON200 == nil {
+		t.Fatalf("update relay-nj stun: %v %s", err, upd.Body)
+	} else if upd.JSON200.Url != "https://relay.nj.cs.ac.cn:7443" {
+		t.Fatalf("updating stun lost custom port: got url=%q", upd.JSON200.Url)
+	}
+	// Port 443 normalizes URL back to omitting default port.
+	defaultPort := 443
+	if upd, err := cl.UpdateRelayWithResponse(ctx, "relay-nj", adminapi.RelayUpdate{Port: &defaultPort}); err != nil || upd.JSON200 == nil {
+		t.Fatalf("update relay-nj default port: %v %s", err, upd.Body)
+	} else if upd.JSON200.Url != "https://relay.nj.cs.ac.cn" {
+		t.Fatalf("port 443 should omit default port, got url=%q", upd.JSON200.Url)
+	}
+	// Explicit URL with mismatched host must be rejected with 400.
+	badURL := "https://other.cs.ac.cn:10062"
+	if bad, err := cl.UpdateRelayWithResponse(ctx, "relay-nj", adminapi.RelayUpdate{Url: &badURL}); err != nil || bad.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("mismatched relay url host should fail 400: %v %d %s", err, bad.StatusCode(), bad.Body)
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for {

@@ -563,6 +563,23 @@ func (s *Store) UpsertRelayByKey(ctx context.Context, r Relay) error {
 	return s.CreateRelay(ctx, r)
 }
 
+// UpdateRelay updates an existing relay's domain, URL, transports, and STUN
+// endpoint by name and returns the updated record.
+func (s *Store) UpdateRelay(ctx context.Context, r Relay) (Relay, error) {
+	tr, _ := json.Marshal(r.Transports)
+	if r.Transports == nil {
+		tr = []byte("{}")
+	}
+	row := s.pool.QueryRow(ctx, `UPDATE relays
+		SET domain = $2,
+		    url = $3,
+		    transports = $4,
+		    stun = $5
+		WHERE name = $1
+		RETURNING `+relayCols, r.Name, r.Domain, r.URL, tr, r.STUN)
+	return scanRelay(row)
+}
+
 // GetRelay returns a relay by name.
 func (s *Store) GetRelay(ctx context.Context, name string) (Relay, error) {
 	return scanRelay(s.pool.QueryRow(ctx, `SELECT `+relayCols+` FROM relays WHERE name=$1`, name))

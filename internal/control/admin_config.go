@@ -5,6 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -170,14 +174,82 @@ func (a *Admin) ListRelays(ctx context.Context, _ adminapi.ListRelaysRequestObje
 	}
 	return out, nil
 }
+
+// normalizeRelayEndpoint resolves a relay's canonical hostname (`domain`) and
+// external HTTPS base URL (`url`, preserving non-443 ports such as :10062 or
+// :7443) from optional domain (accepting "host" or "host:port"), port, and url
+// inputs.
+func normalizeRelayEndpoint(rawDomain string, port *int, rawURL *string) (domain string, baseURL string, err error) {
+	domInput := strings.TrimSpace(rawDomain)
+	var inlinePort int
+	if strings.Contains(domInput, ":") {
+		h, pStr, serr := net.SplitHostPort(domInput)
+		if serr != nil {
+			return "", "", fmt.Errorf("domain must be a valid hostname or host:port: %w", serr)
+		}
+		p, perr := strconv.Atoi(pStr)
+		if perr != nil || p < 1 || p > 65535 {
+			return "", "", fmt.Errorf("invalid port %q in domain", pStr)
+		}
+		domInput = h
+		inlinePort = p
+	}
+	domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domInput), "."))
+	if !identity.ValidDomain(domain) {
+		return "", "", errors.New("domain must be a valid hostname")
+	}
+
+	resolvedPort := inlinePort
+	if port != nil {
+		if *port < 1 || *port > 65535 {
+			return "", "", errors.New("port must be between 1 and 65535")
+		}
+		if inlinePort != 0 && inlinePort != *port {
+			return "", "", fmt.Errorf("conflicting ports: domain has :%d but port=%d", inlinePort, *port)
+		}
+		resolvedPort = *port
+	}
+
+	if rawURL != nil && strings.TrimSpace(*rawURL) != "" {
+		u, uerr := url.Parse(strings.TrimSpace(*rawURL))
+		if uerr != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return "", "", errors.New("url must be a valid https URL")
+		}
+		if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return "", "", errors.New("url must be a base https URL without path, query, or fragment")
+		}
+		uHost := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+		if uHost != domain {
+			return "", "", fmt.Errorf("url host %q does not match domain %q", uHost, domain)
+		}
+		uPort := 443
+		if ps := u.Port(); ps != "" {
+			p, perr := strconv.Atoi(ps)
+			if perr != nil || p < 1 || p > 65535 {
+				return "", "", fmt.Errorf("invalid port %q in url", ps)
+			}
+			uPort = p
+		}
+		if resolvedPort != 0 && resolvedPort != uPort {
+			return "", "", fmt.Errorf("conflicting ports: url has :%d but port=%d", uPort, resolvedPort)
+		}
+		resolvedPort = uPort
+	}
+
+	if resolvedPort == 0 || resolvedPort == 443 {
+		return domain, "https://" + domain, nil
+	}
+	return domain, fmt.Sprintf("https://%s:%d", domain, resolvedPort), nil
+}
+
 func (a *Admin) RegisterRelay(ctx context.Context, req adminapi.RegisterRelayRequestObject) (adminapi.RegisterRelayResponseObject, error) {
 	b := req.Body
 	if b == nil || !identity.ValidLabel(b.Name) {
 		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("relay name must be an RFC 1123 label")}, nil
 	}
-	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(b.Domain), "."))
-	if !identity.ValidDomain(domain) {
-		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("domain must be a valid hostname")}, nil
+	domain, relayURL, err := normalizeRelayEndpoint(b.Domain, b.Port, b.Url)
+	if err != nil {
+		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
 	ttl, err := parseTTL(b.Ttl, 24*time.Hour)
 	if err != nil || ttl <= 0 {
@@ -212,7 +284,7 @@ func (a *Admin) RegisterRelay(ctx context.Context, req adminapi.RegisterRelayReq
 	r := store.Relay{
 		Name:       b.Name,
 		Domain:     domain,
-		URL:        "https://" + domain,
+		URL:        relayURL,
 		Transports: tr,
 		STUN:       stun,
 		Status:     "registering",
@@ -283,6 +355,83 @@ func (a *Admin) GetRelay(ctx context.Context, req adminapi.GetRelayRequestObject
 		return adminapi.GetRelay404JSONResponse{NotFoundJSONResponse: notFoundErr("relay")}, nil
 	}
 	return adminapi.GetRelay200JSONResponse(a.apiRelay(ctx, r)), nil
+}
+func (a *Admin) UpdateRelay(ctx context.Context, req adminapi.UpdateRelayRequestObject) (adminapi.UpdateRelayResponseObject, error) {
+	if req.Body == nil {
+		return adminapi.UpdateRelay400JSONResponse{BadRequestJSONResponse: badRequest("empty body")}, nil
+	}
+	cur, err := a.resolveRelay(ctx, req.RelayId)
+	if err != nil {
+		return adminapi.UpdateRelay404JSONResponse{NotFoundJSONResponse: notFoundErr("relay")}, nil
+	}
+	rawDom := cur.Domain
+	if rawDom == "" {
+		rawDom = RelayHost(cur.URL)
+	}
+	if req.Body.Domain != nil && strings.TrimSpace(*req.Body.Domain) != "" {
+		rawDom = *req.Body.Domain
+	}
+	// Preserve existing port when caller updates other fields without touching port/url/domain.
+	port := req.Body.Port
+	rawURL := req.Body.Url
+	if port == nil && (rawURL == nil || strings.TrimSpace(*rawURL) == "") && !strings.Contains(rawDom, ":") {
+		if u, uerr := url.Parse(cur.URL); uerr == nil && u.Port() != "" {
+			if p, perr := strconv.Atoi(u.Port()); perr == nil && p >= 1 && p <= 65535 {
+				port = &p
+			}
+		}
+	}
+	domain, relayURL, err := normalizeRelayEndpoint(rawDom, port, rawURL)
+	if err != nil {
+		return adminapi.UpdateRelay400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
+	}
+	if !strings.EqualFold(domain, cur.Domain) {
+		if a.C.certs != nil {
+			if err := a.C.certs.ValidateDomainReady(ctx, domain); err != nil {
+				return adminapi.UpdateRelay409JSONResponse(apiErr("DOMAIN_NOT_READY", err.Error())), nil
+			}
+		}
+		if existing, err := a.C.st.ListRelays(ctx); err == nil {
+			for _, er := range existing {
+				if er.Name == cur.Name {
+					continue
+				}
+				erDom := er.Domain
+				if erDom == "" {
+					erDom = RelayHost(er.URL)
+				}
+				if strings.EqualFold(erDom, domain) {
+					return adminapi.UpdateRelay409JSONResponse(apiErr("NAME_TAKEN", "domain is already assigned to relay "+er.Name)), nil
+				}
+			}
+		}
+	}
+	tr := cur.Transports
+	if req.Body.Transports != nil && len(*req.Body.Transports) > 0 {
+		tr = *req.Body.Transports
+	}
+	stun := cur.STUN
+	if req.Body.Stun != nil {
+		stun = *req.Body.Stun
+	}
+	updated, err := a.C.st.UpdateRelay(ctx, store.Relay{
+		Name:       cur.Name,
+		Domain:     domain,
+		URL:        relayURL,
+		Transports: tr,
+		STUN:       stun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(domain, cur.Domain) && a.C.certs != nil {
+		a.C.certs.EnsureRelay(context.Background(), updated, false)
+	}
+	// Broadcast refreshed roster (new peer URL) and re-issue workspace RelayCerts
+	// so every relay, edge, and online node learns the updated port immediately.
+	go a.C.BroadcastRoster(context.Background())
+	go a.C.NotifyAllWorkspacesChanged(context.Background())
+	return adminapi.UpdateRelay200JSONResponse(a.apiRelay(ctx, updated)), nil
 }
 func (a *Admin) RemoveRelay(ctx context.Context, req adminapi.RemoveRelayRequestObject) (adminapi.RemoveRelayResponseObject, error) {
 	r, err := a.resolveRelay(ctx, req.RelayId)

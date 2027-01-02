@@ -709,7 +709,11 @@ export interface paths {
         };
         /** 查看 relay */
         get: operations["getRelay"];
-        put?: never;
+        /**
+         * 更新 relay 地址与端口
+         * @description 更新 relay 的对外域名/端口（`port` 或 `url`）、传输路径或 STUN 地址，并自动向所有在线 relay 与 workspace 刷新广播路由。
+         */
+        put: operations["updateRelay"];
         post?: never;
         /**
          * 注销 relay
@@ -1426,9 +1430,16 @@ export interface components {
             name: components["schemas"]["Label"];
             /**
              * Format: hostname
-             * @description relay 公网域名；必须命中一个 status=ready 的 InstanceDomain
+             * @description relay 公网域名；可写纯主机名或带端口（如 `relay.nj.cs.ac.cn:10062`），域名部分必须命中一个 status=ready 的 InstanceDomain
              */
             domain: string;
+            /** @description 可选对外 HTTPS 端口（默认 443；非 443 时生成的 url 自动带 `:port`，如 `https://relay.nj.cs.ac.cn:10062`） */
+            port?: number;
+            /**
+             * Format: uri
+             * @description 可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致
+             */
+            url?: string;
             /** @description 省略则用默认路径 ws /ws、xhttp /x、httpupgrade /up */
             transports?: {
                 [key: string]: string;
@@ -1436,6 +1447,24 @@ export interface components {
             stun?: string;
             /** @description 一次性加入令牌有效期，Go duration，默认 24h */
             ttl?: string;
+        };
+        RelayUpdate: {
+            /**
+             * Format: hostname
+             * @description 可选更新 relay 公网域名（支持带端口 `host:port`）；域名部分必须命中一个 status=ready 的 InstanceDomain
+             */
+            domain?: string;
+            /** @description 可选更新对外 HTTPS 端口（传 443 恢复默认无端口 URL，非 443 时生成 `https://<domain>:<port>`） */
+            port?: number;
+            /**
+             * Format: uri
+             * @description 可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致
+             */
+            url?: string;
+            transports?: {
+                [key: string]: string;
+            };
+            stun?: string;
         };
         RelayCreated: components["schemas"]["Relay"] & {
             /** @description 严格绑定到该 relay 的一次性加入令牌；只返回这一次，传给独立部署的 agentrelay */
@@ -2906,6 +2935,44 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    updateRelay: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description relay 实体 UUID */
+                relayId: components["parameters"]["RelayId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RelayUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Relay"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+            /** @description 域名尚未就绪（code DOMAIN_NOT_READY）或域名已被其他 relay 占用（code NAME_TAKEN） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     removeRelay: {

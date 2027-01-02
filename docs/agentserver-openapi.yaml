@@ -1305,6 +1305,34 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Relay" }
         "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [relays]
+      operationId: updateRelay
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 更新 relay 地址与端口
+      description: 更新 relay 的对外域名/端口（`port` 或 `url`）、传输路径或 STUN 地址，并自动向所有在线 relay 与 workspace 刷新广播路由。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RelayUpdate" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Relay" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: 域名尚未就绪（code DOMAIN_NOT_READY）或域名已被其他 relay 占用（code NAME_TAKEN）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     delete:
       tags: [relays]
       operationId: removeRelay
@@ -2197,13 +2225,42 @@ components:
         domain:
           type: string
           format: hostname
-          description: relay 公网域名；必须命中一个 status=ready 的 InstanceDomain
+          description: relay 公网域名；可写纯主机名或带端口（如 `relay.nj.cs.ac.cn:10062`），域名部分必须命中一个 status=ready 的 InstanceDomain
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 可选对外 HTTPS 端口（默认 443；非 443 时生成的 url 自动带 `:port`，如 `https://relay.nj.cs.ac.cn:10062`）
+        url:
+          type: string
+          format: uri
+          description: 可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致
         transports:
           type: object
           additionalProperties: { type: string }
           description: 省略则用默认路径 ws /ws、xhttp /x、httpupgrade /up
         stun: { type: string }
         ttl: { type: string, description: 一次性加入令牌有效期，Go duration，默认 24h }
+    RelayUpdate:
+      type: object
+      properties:
+        domain:
+          type: string
+          format: hostname
+          description: 可选更新 relay 公网域名（支持带端口 `host:port`）；域名部分必须命中一个 status=ready 的 InstanceDomain
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: 可选更新对外 HTTPS 端口（传 443 恢复默认无端口 URL，非 443 时生成 `https://<domain>:<port>`）
+        url:
+          type: string
+          format: uri
+          description: 可选显式对外 HTTPS 基础 URL（如 `https://relay.nj.cs.ac.cn:10062`）；其主机名必须与 domain 一致
+        transports:
+          type: object
+          additionalProperties: { type: string }
+        stun: { type: string }
     RelayCreated:
       allOf:
         - $ref: "#/components/schemas/Relay"
