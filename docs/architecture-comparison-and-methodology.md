@@ -188,6 +188,50 @@ stateDiagram-v2
     Rejected --> [*]
 ```
 
+#### 3.2.4 基础设施前置就绪状态机（`DNSProvider` + `CertificateIssuer` → `InstanceDomain` → `Relay` 7 步接入）
+
+为杜绝未配置完成的域名或未就绪的 Relay 污染控制面与客户端候选池，平台采用显式三层依赖就绪状态机与控制面预授权的 Relay 7 步接入协议：
+
+```mermaid
+stateDiagram-v2
+    state "DNSProvider" as DP {
+        [*] --> dp_pending : 创建/更新凭据与 zones
+        dp_pending --> dp_verifying : 入队 provider.verify.dns
+        dp_verifying --> dp_ready : ZoneFor 校验全部 zone 可达
+        dp_verifying --> dp_failed : 凭据错误或 zone 不存在
+        dp_failed --> dp_verifying : 更新凭据 / Admin RetryJob
+    }
+
+    state "CertificateIssuer" as CI {
+        [*] --> ci_pending : 创建/更新 Directory 与 EAB
+        ci_pending --> ci_verifying : 入队 provider.verify.issuer
+        ci_verifying --> ci_ready : Directory 可达 + ACME Account 就绪
+        ci_verifying --> ci_failed : EAB 无效或 CA 不可达
+        ci_failed --> ci_verifying : 更新凭据 / Admin RetryJob
+    }
+
+    state "InstanceDomain" as DOM {
+        [*] --> dom_pending : 绑定 dns_provider_id + certificate_issuer_id
+        dom_pending --> dom_ready : DNSProvider=ready ∧ zone 覆盖 ∧ Issuer=ready
+        dom_ready --> dom_failed : 任一绑定依赖变为 failed / disabled
+        dom_failed --> dom_ready : 依赖恢复 ready
+    }
+
+    state "Relay (独立部署)" as REL {
+        [*] --> rel_registering : Admin POST /relays (校验 Domain=ready → 签发绑定一次性 token + 入队 cert.issue.relay)
+        rel_registering --> rel_cert_pending : agentrelay 持 token Enroll (原子消费 token + 绑定公钥 + 签发 mTLS)
+        rel_cert_pending --> rel_active : Watch 下发单域名 TLS 证书 + agentrelay /readyz 200 并 RenewLease(ready=true)
+        rel_active --> rel_draining : Admin 排空 (移出 join/candidates + 下发平滑重连)
+        rel_draining --> [*] : 在线节点归零安全下线
+    }
+```
+
+- **不变量**：
+  - $\text{Domain.ready} \iff (\text{dns\_provider\_id} \neq \varnothing \land \text{DNSProvider.ready} \land \text{zone 覆盖}) \land (\text{certificate\_issuer\_id} \neq \varnothing \land \text{CertificateIssuer.ready})$；
+  - 创建 Relay 与 Workspace 时强制检查目标 Domain 处于 `ready`，否则直接返回 `409 DOMAIN_NOT_READY`；
+  - 仅 `status == active`（已绑定公钥、在线且证书就绪）的 Relay 允许进入 `/api/v1/join/candidates` 与 `Welcome.relays`；
+  - `deploy/helm/agentrelay` 与中心控制面 `deploy/helm/agentd` 彻底拆分为独立 Helm Chart，实现按地域/云商独立部署与生命周期隔离。
+
 ---
 
 ## 四、Gap Analysis：Athena 考虑到而 `agentd` 尚未考虑到的 9 大关键问题
@@ -287,9 +331,10 @@ stateDiagram-v2
   - **Status / Lease（观测与瞬态）**：带 TTL、可重建、高频刷新、允许独立扩缩与裁剪。
 - **反模式红线**：禁止把心跳时间戳或高频统计字段直接高频 `UPDATE` 到静态元数据主表，避免行锁争用与 WAL 放大。
 
-### 规范 3：显式有限状态机（Explicit FSM）与非法转移拒绝
-- 所有带生命周期的核心实体（Node、JoinToken、Certificate、Relay、TaskCall、Encapsulated Operation）必须用**状态转移表**形式化定义 `(CurrentState, Event) → (Guard, Action, NextState)`：
+### 规范 3：显式有限状态机（Explicit FSM）、前置依赖就绪门禁与非法转移拒绝
+- 所有带生命周期的核心实体（DNSProvider、CertificateIssuer、InstanceDomain、Relay、Node、JoinToken、Certificate、TaskCall、Encapsulated Operation）必须用**状态转移表**形式化定义 `(CurrentState, Event) → (Guard, Action, NextState)`：
   - 任何未在表中声明的转移一律视为非法（返回确定错误码并记录审计/日志），严禁靠 `if/else` 散落隐式拼凑状态；
+  - **复合资源前置依赖就绪门禁（Dependency Readiness Gate）**：高层资源的 `ready` 状态与创建准入必须形式化表达为底层依赖的布尔合取（如 $\text{Domain.ready} = \text{DNSProvider.ready} \land \text{zone 覆盖} \land \text{Issuer.ready}$；创建 Relay 必校验 `Domain.ready`；Relay 放量必校验「`Enroll` 绑定公钥 + TLS 证书收齐 + 自检 Ready」），严禁让未就绪资源跳过门禁进入在线流量池；
   - 涉及外部副作用的写操作，遵循 Athena 的**三阶段封装范式**：`PRE_CHECK`（只读前置校验）→ `EXECUTE`（唯一幂等写动作）→ `POST_CHECK`（收敛性验证）；
   - 每个状态机必须明确定义 **幂等键（Idempotency Key）** 与 **重试边界**（可自动重试 vs 仅人工确认后重试 vs 禁止重试）。
 
@@ -333,8 +378,9 @@ stateDiagram-v2
 | --- | --- | --- | --- | --- |
 | **P0-1** | **PG 持久化异步任务队列 + 三阶段状态机**（ACME 签发互斥、一次性 EAB Advisory Lock、DNS 记录增删改、`maintenance.gc`、`/api/v1/admin/jobs`） | Athena `Chronos` + `EncapsulateTopology` | ✅ **已完成** | `internal/jobs/`, `internal/store/jobs.go`, `internal/store/schema.sql`, `internal/control/jobs.go`, `internal/control/admin_jobs.go` |
 | **P0-2** | **MCP 2025-06-18 协议对齐与会话治理**（`ToolAnnotations`、`OutputSchema` + `StructuredContent`、`idempotency_key → call_id`、`list_sessions` / `cancel_session`） | MCP 2025-06-18 + Athena 干预原语 | ✅ **已完成** | `proto/agentd/v1/wire.proto`, `internal/task/`, `internal/agent/mcp.go`, `cmd/agentd/` |
-| **P0-3** | **全链路后量子密码化 + 单一幂等 `schema.sql` + 官方 shadcn/ui 标准化** | 零信任 PQC + Brand-New 工程规范 | ✅ **已完成** | `internal/identity/`, `internal/session/`, `internal/pqc/`, `internal/store/schema.sql`, `web/` |
-| **P0-4** | **Relay `draining` 排空与 `agentserver` `frozen` 容灾冻结态** | Athena `DISASTER` 冻结态 + BFC 切换 | ⏳ **下一步** | `internal/control/`, `docs/agentserver-openapi.yaml` |
+| **P0-3** | **全链路后量子密码化 + 单一幂等 `schema.sql` + Admin/Workspace 路由严格拆分 + 官方 shadcn/ui 标准化** | 零信任 PQC + 权限边界隔离 + Brand-New 工程规范 | ✅ **已完成** | `internal/identity/`, `internal/session/`, `internal/pqc/`, `internal/store/schema.sql`, `internal/control/`, `web/` |
+| **P0-4** | **Domain 三层依赖状态机（`DNSProvider` + `Issuer` → `Domain.ready`）+ Relay 7 步绑定 Token 接入与 Ready 门禁 + 独立 `deploy/helm/agentrelay` Chart** | 显式 FSM + 最小权限接入 + 独立部署解耦 | 📝 **设计已完成，待代码落地** | `internal/control/`, `internal/relay/`, `proto/agentd/v1/control.proto`, `docs/agentserver-openapi.yaml`, `deploy/helm/agentrelay/` |
+| **P0-5** | **Relay `draining` 排空与 `agentserver` `frozen` 容灾冻结态** | Athena `DISASTER` 冻结态 + BFC 切换 | ⏳ **计划中** | `internal/control/`, `docs/agentserver-openapi.yaml` |
 | **P1-1** | **`audit_events` 分区与归档策略 + 过期 `edges` Pod 自动 GC** | RDS/Bytedoc/离线分级存储 | ⏳ **计划中** | `internal/store/schema.sql`, `internal/control/jobs.go` |
 | **P1-2** | **多租户限流与配额（流数 / Lookup QPS / ACME 频次）** | 多租户资源隔离 | ⏳ **计划中** | `internal/relay/`, `internal/control/` |
 | **P1-3** | **Prometheus 指标与 OpenTelemetry Trace 统一埋点** | 生产可观测性 | ⏳ **计划中** | `cmd/agentserver`, `cmd/agentrelay`, `cmd/agentedge` |

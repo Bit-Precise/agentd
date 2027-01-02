@@ -254,7 +254,8 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 | **Relay 本地状态** | 按需 gRPC `Lookup` + TTL 缓存 + `RelayInvalidate` | 路由与策略判定只存于 `agentserver` 一处，不维护复杂全量快照同步；控制面短暂波动时已缓存条目继续服务。 |
 | **域名识别顺序** | SNI 嗅探优先，Fake-IP 仅覆盖服务域名与 `via` 域名 | 非转发流量保持真实 DNS 与真实 IP；内网私有域名与无 SNI 的 SSH 依靠确定性 Fake-IP 映射工作。 |
 | **节点间流安全** | 两跳后量子加密会话（Hybrid `X25519 + ML-KEM-768`）+ `ML-DSA-65` 流/任务签名（不做节点间二次加密） | 保留首段数据流水线、避免双重加密开销，同时保证全链路零 Ed25519、任何中间组件均无法伪造发起方或篡改任务/输出。 |
-| **持久化异步任务系统** | PostgreSQL `async_jobs` 队列表（`SKIP LOCKED` + Lease + 三阶段状态机），不引入 Redis/MQ | 解决多副本 `agentserver` 并发执行 ACME DNS-01 签发、DNS 记录增删改与后台 GC 的竞态与重启丢任务问题，同时保持单一 PG 依赖。 |
+| **独立 Relay 接入与部署拆分** | `agentrelay` 与 `agentserver` 彻底拆分部署；Relay 先在控制面经 Domain Ready 门禁创建并签发一次性绑定 Token，再由独立 `agentrelay` 持 Token 注册并收齐证书后放量 | 多云/多地域按需增删 Relay，无需改动中心控制面；杜绝共享 Bootstrap Token 越权注册及未配置域名/证书的 Relay 污染候选池。 |
+| **持久化异步任务系统** | PostgreSQL `async_jobs` 队列表（`SKIP LOCKED` + Lease + 三阶段状态机），不引入 Redis/MQ | 解决多副本 `agentserver` 并发执行 Provider 校验、ACME DNS-01 签发、DNS 记录增删改与后台 GC 的竞态与重启丢任务问题，同时保持单一 PG 依赖。 |
 | **数据库 Schema 管理** | 单一幂等 `schema.sql`（`CREATE TABLE/INDEX IF NOT EXISTS`），不维护增量 migration 表 | 启动时在 PG advisory lock 事务中原子确保表结构就绪，零历史包袱、新环境即开即用。 |
 | **策略权威来源** | 提供侧按角色二选一（`local` / `server`）+ 本地 `deny` 刹车 | 小规模部署可完全自治，大规模部署可集中渲染，同时保留设备持有者的最终熔断权。 |
 | **成员分组判定** | 短期成员证书随 `StreamOpen` 出示，不在节点展开成员列表 | 成员进出组不触发全网策略重渲染，且授权判定与传输路径（中继或 P2P）完全无关。 |
@@ -282,10 +283,10 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 - **Coordinator（目录与状态协调）**：维护 Workspace、全局用户、成员目录（公钥、名字、角色上限）、分组与组密钥、Workspace 密钥、成员证书签发/续期/吊销、服务注册表、一次性 Join Token 与审计日志。处理来自 `ReportNodeMessage` 的节点消息，并使用对应 Workspace 私钥签发 `Signed` 信封经 `Watch(Deliver)` 下发。
 - **Policy Engine（策略渲染与预检）**：存储中央策略，为每个 `policy_source: server` 的提供侧角色渲染 `(public_key | "*", allow | deny, target)` 规则并推送 `PolicyUpdate`；在 `Lookup` 请求中同时承担转发预检（受管用渲染结果，自管用节点随 `Advertise` 上报的生效策略）与 HTTP 服务边缘鉴权。
 - **Routing（路由与分流）**：评估 Workspace 路由表为 `Lookup` 选择出口节点；为各 `ingress` 节点渲染不含目的节点的分流表（开启 `reveal_to` 的 P2P 条目除外）。
-- **Async Job Queue（多副本持久化异步任务系统，`internal/jobs`）**：基于 PostgreSQL `async_jobs` 表实现的无外部中间件任务队列，使用部分唯一索引 `async_jobs_active_dedupe_idx (kind, dedupe_key) WHERE status IN ('pending', 'running')` 做全局去重、`FOR UPDATE SKIP LOCKED` + `pg_notify` 实时无锁抢占、心跳 Lease 崩溃自动接管，以及封装的三阶段状态机（`PRE_CHECK → EXECUTE → POST_CHECK`）+ `checkpoint` JSONB 落盘。统一承接 `cert.issue.workspace`、`cert.issue.relay`、`dns.upsert`、`dns.delete` 与周期性 `maintenance.gc` 任务，并通过 `/api/v1/admin/jobs` 与 Web 控制台暴露观测、重试与取消能力。
-- **CertManager（自闭环 ACME 与内部证书）**：内置 Cloudflare 与 DNSPod API 3.0 的 ACME DNS-01 签发器与通用 `DNSMutator`（支持 `UpsertRecord` / `DeleteRecordsByName`），支持 Let's Encrypt 与 Google Trust Services（ECC 默认链 `?chain_attributes=ecc` + EAB）。所有证书签发/续期统一入队至 `Async Job Queue`；ACME 账户首次注册通过 PG Advisory Lock 跨副本串行化以保护一次性 EAB 密钥；每次创建的 `_acme-challenge` TXT 记录 ID 实时写入任务 `checkpoint`，崩溃接管时在 `PRE_CHECK` 阶段自动清理残留 TXT 记录。
-- **Control Plane AuthN/Z & Lease（内部控制面服务）**：运行内置 `ML-DSA-65` 私有 CA，提供 `ControlService` gRPC 接口，负责 `Enroll` 签发与轮换短期证书/Bearer Token、执行 `system:relays` / `system:edges` 最小权限拦截、维护 PostgreSQL 租约表（Relay/Edge 存活与 `node_key → relay_name`）以及通过 `LISTEN/NOTIFY` 驱动跨副本 `Watch` 推送。
-- **Web REST & Console**：在管理端口提供严格分离的 Instance Admin API（`/api/v1/admin`，含 `/jobs`）、User Workspace API（`/api/v1`）、Join Discovery API（`/api/v1/join/candidates`）、OIDC 登录流程（`/auth/*`，state 与加密 session 均持久化至 PostgreSQL 支持多副本）及由 OpenAPI 生成、严格基于官方 shadcn/ui 组件库构建并内嵌的 Web 控制台。
+- **Async Job Queue（多副本持久化异步任务系统，`internal/jobs`）**：基于 PostgreSQL `async_jobs` 表实现的无外部中间件任务队列，使用部分唯一索引 `async_jobs_active_dedupe_idx (kind, dedupe_key) WHERE status IN ('pending', 'running')` 做全局去重、`FOR UPDATE SKIP LOCKED` + `pg_notify` 实时无锁抢占、心跳 Lease 崩溃自动接管，以及封装的三阶段状态机（`PRE_CHECK → EXECUTE → POST_CHECK`）+ `checkpoint` JSONB 落盘。统一承接 `provider.verify.dns`、`provider.verify.issuer`、`cert.issue.workspace`、`cert.issue.relay`、`dns.upsert`、`dns.delete` 与周期性 `maintenance.gc` 任务，并通过 `/api/v1/admin/jobs` 与 Web 控制台暴露观测、重试与取消能力。
+- **CertManager（自闭环 ACME 与内部证书）**：内置 Cloudflare 与 DNSPod API 3.0 的 ACME DNS-01 签发器与通用 `DNSMutator`（支持 `UpsertRecord` / `DeleteRecordsByName`），支持 Let's Encrypt 与 Google Trust Services（ECC 默认链 `?chain_attributes=ecc` + EAB）。Brand-New 启动时不预设任何外部 DNS Provider / Certificate Issuer / Domain；管理员在控制台按需配置并经异步校验进入 `ready` 后，所有证书签发/续期统一入队至 `Async Job Queue`；ACME 账户首次注册通过 PG Advisory Lock 跨副本串行化以保护一次性 EAB 密钥；每次创建的 `_acme-challenge` TXT 记录 ID 实时写入任务 `checkpoint`，崩溃接管时在 `PRE_CHECK` 阶段自动清理残留 TXT 记录。
+- **Control Plane AuthN/Z & Lease（内部控制面服务）**：运行内置 `ML-DSA-65` 私有 CA，提供 `ControlService` gRPC 接口，负责 `Enroll` 签发与轮换短期证书/Bearer Token（Edge 凭集群 Bootstrap Token 自动扩缩；Relay 凭控制面为其签发的一次性绑定 `relay_token` 原子接入）、执行 `system:relays` / `system:edges` 最小权限拦截、维护 PostgreSQL 租约表（Relay/Edge 存活、Ready 状态与 `node_key → relay_name`）以及通过 `LISTEN/NOTIFY` 驱动跨副本 `Watch` 推送。
+- **Web REST & Console**：在管理端口提供三条严格互斥的 HTTP 路由面：Instance Admin API（`/api/v1/admin/*`，含 `/jobs`）、Workspace User API（`/api/v1/workspaces` 与 `/api/v1/workspaces/*`，独立于 Admin 路由与 Handler）、Join Discovery API（`/api/v1/join/candidates`，仅凭一次性 `JoinTokenBearer` 只读校验不消费）、OIDC 登录流程（`/auth/*`，state 与加密 session 均持久化至 PostgreSQL 支持多副本）及由 OpenAPI 生成、严格基于官方 shadcn/ui 组件库构建并内嵌的 Web 控制台（Admin mode 仅展示实例级导航，Workspace mode 展示用户所属工作区导航）。
 
 ### 4.3 `agentrelay`（纯 Hub 数据面与节点接入）
 
@@ -312,9 +313,27 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 - **独立运维端口**：健康检查 `/healthz`、就绪检查 `/readyz` 与 `/metrics` 绑定在独立内部运维端口（默认 `:9090`），绝不与 `:443` 上任意用户服务路径冲突。
 - **独立身份名册**：Edge 的公钥由控制面通过 `Welcome.edges` 单独下发给服务节点用于验签，**绝不混入 `Welcome.relays` 候选池**，防止 `agentd` 误将 Edge 当作可接入的 Relay。
 
-### 4.5 多 Relay 池、跨 Relay 转发与节点迁移恢复
+### 4.5 Relay 注册准入流程、多 Relay 池与节点迁移恢复
 
-同一个 `agentserver` 下注册的所有 `agentrelay` 组成动态资源池，Workspace 默认可使用池中全部 Relay（亦可通过标签选择器限定子集）：
+`agentrelay` 与中心控制面（`agentserver` + `agentedge`）彻底解耦、**独立部署**（按地域/云商独立安装 `deploy/helm/agentrelay` 或单机部署），其注册接入严格遵循 **7 步控制面准入与 Ready 门禁状态机**（不再由 Relay 凭共享密钥盲目自报上线）：
+
+```
+1. Admin 创建 Relay       ── POST /api/v1/admin/relays {name, domain} ──► agentserver（无需手填 ML-DSA-65 公钥）
+2. 校验 Domain Ready      ── 核对 domain 命中 status == ready 的 InstanceDomain（须已绑定 ready 的 DNSProvider 与 CertificateIssuer）
+                              若未就绪直接返回 409 DOMAIN_NOT_READY
+3. 落库 + 签发绑定 Token  ── 写入 relays (status = registering, public_key = NULL)
+                              签发仅绑定该 relay_name 的一次性 join_token（明文仅返回一次，支持轮换）
+                              同步入队 async_jobs (cert.issue.relay) 提前开始 ACME DNS-01 签发
+4. 独立部署 agentrelay    ── 携带 control.grpc_addr + 一次性 join_token 启动，本机生成 ML-DSA-65 密钥对并调用 Enroll
+5. 原子消费 Token 绑定    ── agentserver 事务内原子消费 relay_token、写入该 Relay 公钥、签发短期 SPIFFE mTLS 证书
+                              并返回权威的 name / domain / url（状态进入 cert_pending）
+6. 下发公网 TLS 证书      ── agentserver 经 gRPC Watch 推送 RelayTLSCertEvent（单域名 TLS 证书）与各 Workspace 的 RelayCert
+7. 自检 Ready 并放量      ── agentrelay 加载有效证书并校验域名匹配后 /readyz 变 200，经 RenewLease(ready=true) 上报
+                              agentserver 将其置为 active，此后才进入 /api/v1/join/candidates 与 Welcome.relays
+```
+
+- **Ready 门禁不变量**：未完成 `Enroll` 绑定公钥（`registering`）或未收到有效公网 TLS 证书（`cert_pending`）的 Relay **绝不进入** `/api/v1/join/candidates`、`Welcome.relays` 或对端 Relay 名册；本地开发/仿真测试使用内置 `selfsigned` Issuer 走完全相同的 7 步与 Watch 证书下发路径。
+- **多 Relay 动态池**：同一个 `agentserver` 下所有 `status == active` 的 `agentrelay` 组成动态资源池，Workspace 默认可使用池中全部健康 Relay（亦可通过标签选择器限定子集）：
 
 - **节点选主与切换**：每个 `agentd` 实例从 `Welcome.relays` 候选列表中按延迟探测与迟滞策略选择唯一主 Relay。主 Relay 连续失败或被管理员标记 `draining` 时，节点自动无缝切换至下一可用 Relay；节点侧永远只有一条控制/数据主会话。
 - **跨 Relay 一跳转发（`SESSION_RELAY_PEER`）**：
@@ -382,14 +401,25 @@ agentd      ── Advertise（服务/executor/policy_sources/自管策略）─
 
 ## 5. 域名、证书、路由与策略
 
-### 5.1 域名体系与公网解析
+### 5.1 域名体系、Domain Ready 状态机与公网解析
 
 | 对象 | 域名形态 | 示例 | 路由承载 |
 | --- | --- | --- | --- |
 | `agentserver` 管理与控制口 | 独立域名 | `admin.agentsrv.example.com` / `ctrl.agentsrv.example.com` | Gateway `HTTPRoute` / `TLSRoute` 或内网直连 |
-| `agentrelay`（每实例独立） | 精确子域名 | `relay-1.agentsrv.example.com`、`relay-2.agentsrv.example.com` | Gateway `TLSRoute` 精确匹配（**不使用通配**） |
+| `agentrelay`（独立部署实例） | 精确子域名 | `relay-1.agentsrv.example.com`、`relay-2.agentsrv.example.com` | 各自基础设施的 Gateway `TLSRoute` / LB 精确匹配（**不使用通配**） |
 | Workspace 基础域名 | `<ws>.<instance_domain>`（由所选 `domain_id` 生成） | `home.agentsrv.example.com` | — |
 | Workspace 服务域名 | `<service>.<base_domain>` | `nas.home.agentsrv.example.com`（HTTP `:443`）、`homepc.home.agentsrv.example.com`（SSH `:22`） | HTTP 服务由 Gateway `TLSRoute` 通配转发至 `agentedge` 池 |
+
+**Brand-New 引导与三层依赖就绪状态机（`DNSProvider` + `CertificateIssuer` → `InstanceDomain`）**：
+
+Brand-New 启动后，控制面**不预设任何外部 DNS Provider、Certificate Issuer 或业务 Domain**，管理员须在 Web Console 按依赖顺序配置并由 PostgreSQL 异步任务驱动验证收敛：
+
+1. **`DNSProvider` 状态机（`pending → verifying → ready | failed | disabled`）**：创建/更新时入队 `provider.verify.dns`，使用加密存储的凭据调用云商 API 校验每个声明的 `zone` 均在该账号下真实存在且可访问，全部通过置 `ready`，否则置 `failed` 并记录 `last_error`。
+2. **`CertificateIssuer` 状态机（`pending → verifying → ready | failed | disabled`）**：创建/更新时入队 `provider.verify.issuer`，在 PG Advisory Lock 保护下探测 ACME Directory 并完成（或复用）ACME 账号注册（立即校验 EAB 一次性密钥有效性），成功后置 `ready` 且 `account_status = ready`，否则置 `failed`。
+3. **`InstanceDomain` 状态机（`pending → ready | failed | disabled`）**：严格满足组合不变量：
+   $$\text{Domain.status} = \text{ready} \iff (\text{dns\_provider\_id} \neq \varnothing \land \text{DNSProvider.status} = \text{ready} \land \text{zone 覆盖当前 domain}) \land (\text{certificate\_issuer\_id} \neq \varnothing \land \text{CertificateIssuer.status} = \text{ready})$$
+   - 当所绑定的 `DNSProvider` 或 `CertificateIssuer` 尚未验证、验证失败或被禁用时，`InstanceDomain` 保持 `pending` 或降级为 `failed`，并展示缺失的依赖项原因；
+   - **硬准入门禁**：创建 **Relay**（校验目标 `relay.domain` 命中 `ready` 的 `InstanceDomain`）与创建 **Workspace**（校验所选 `domain_id` 处于 `ready`）前必须通过 Domain Ready 检查，未就绪直接拒绝（`409 DOMAIN_NOT_READY`）。
 
 公网 DNS 解析属于 **Instance 级策略**（配置在各 DNS Provider 上，而非 Workspace 上）：
 
@@ -514,7 +544,7 @@ default: direct
 | 端点 | 协议与端口 | 面向调用方 | 用途 |
 | --- | --- | --- | --- |
 | `GET /.well-known/agentd?workspace=<base>` | HTTPS `:443` | `agentd` | 返回 Workspace 签名的 `RelayCert`、支持协议版本与 transport 路径 |
-| `GET /healthz` | HTTPS `:443` / 内网探针 | K8s / LB | 存活与就绪检查 |
+| `GET /healthz`、`GET /readyz` | HTTPS `:443` / 内网运维探针 | K8s / LB | `/healthz` 检查进程存活；`/readyz` 在完成 `Enroll` 且加载控制面下发的有效单域名 TLS 证书后方返回 `200 OK` |
 | `/ws`、`/up`、`/x/` | HTTPS `:443`（`PQ Session + yamux`） | `agentd` (`SESSION_NODE`)、`agentedge` (`SESSION_EDGE`)、其他 `agentrelay` (`SESSION_RELAY_PEER`) | 唯一数据面与节点控制流承载端点 |
 | STUN Binding | UDP `:3478`（可选） | 开启 P2P 的 `agentd` | 公网反射地址探测 |
 
@@ -753,11 +783,12 @@ P2P 是可选的第四种 Transport（`p2p.enabled: false` 默认关闭，两端
 
 管理面在 API 路径、鉴权模型与控制台视图上严格拆分为 **Instance Scope** 与 **Workspace Scope**，两套接口不共享 operation：
 
-- **Instance Admin API（`/api/v1/admin/*`，`docs/agentserver-openapi.yaml`）**：
+- **Instance Admin API（`/api/v1/admin/*`，`docs/agentserver-openapi.yaml`，文档 `/api/admin/openapi.json`）**：
   - 仅接受 `instance_admin`（经配置 `instance_admin_emails` 匹配的 OIDC 用户，或初始 Bootstrap `AdminToken`）。
-  - 管理全局基础设施资源：**domains**（含默认父域名）、**dns-providers**（Cloudflare / DNSPod）、**certificate-issuers**（LE / GTS）、**auth-providers**（Bootstrap OIDC 只读状态）、**users**（按已验证 canonical email 归并多 IdP `UserIdentity`）、**relays**、**edges**、全量 **workspaces** 及其下属资源与全局审计。
-- **User Workspace API（`/api/v1/*`，`docs/agentserver-user-openapi.yaml`）**：
-  - 仅接受 OIDC Bearer Principal，按 `workspace_members(user_id, role)` 判定可见性与操作权限；`GET /api/v1/workspaces` 严格仅返回当前用户所属的 Workspace，对无权限或不存在的资源统一返回 `404`。
+  - 严格限定于实例级基础设施资源：**server**、**status**、**domains**、**dns-providers**、**certificate-issuers**、**auth-providers**、**users**（按已验证 canonical email 归并多 IdP `UserIdentity`）、**relays**（创建并签发绑定一次性 Token）、**certificates**、**jobs**、**audit/events**，以及全局 **workspaces**（创建/查看/删除及初始 `members` 引导）；**不包含**单 workspace 内部的 `tokens / nodes / groups / routes / policies / services` 路由，前端 Admin mode 亦不展示 Workspace 选择器与子菜单。
+- **Workspace User API（`/api/v1/workspaces` 与 `/api/v1/workspaces/*`，`docs/agentserver-user-openapi.yaml`，文档 `/api/workspaces/openapi.json`）**：
+  - 精确挂载于独立前缀 `/api/v1/workspaces`（与 `/api/v1/admin/*` 和 `/api/v1/join/*` 路由零重叠、零共用 Handler）。
+  - 仅接受 OIDC Bearer Principal，按 `workspace_members(user_id, role)` 判定可见性与操作权限；`GET /api/v1/workspaces` 严格仅返回当前用户所属的 Workspace，承接完整的 `members`、`tokens`、`nodes`、`groups`、`routes`、`policies`、`services` 管理，对无权限或不存在的资源统一返回 `404`。
   - Workspace 用户成员与 `agentd` 节点是两类独立实体，用户角色定义如下：
 
 | Workspace 角色 | 权限范围 |
@@ -825,20 +856,20 @@ control:
 cache: { ttl: 60s, max_entries: 100000 }
 ```
 
-#### `AgentrelayConfiguration`
+#### `AgentrelayConfiguration`（独立部署，凭控制面签发的一次性绑定 Token 接入）
 
 ```yaml
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
-name: relay-1
-domain: relay-1.agentsrv.example.com                 # 精确单域名（TLS 证书由控制面 ACME 签发并经 Watch 推送）
-listen: ":443"                                       # /.well-known/agentd, /healthz, /ws, /up, /x/
-key_file: /var/lib/agentrelay/relay.key              # ML-DSA-65 数据面密钥（32 B seed，须持久化保存）
+listen: ":443"                                       # /.well-known/agentd, /healthz, /readyz, /ws, /up, /x/
+key_file: /var/lib/agentrelay/relay.key              # ML-DSA-65 数据面密钥（32 B seed，首次启动自动生成并持久化）
 control:
   grpc_addr: "ctrl.agentsrv.example.com:8443"
   auth_mode: mtls                                    # mtls | bearer
-  bootstrap_token_env: AGENTRELAY_BOOTSTRAP_TOKEN
-  ca_file: /etc/agentrelay/control-ca.pem            # ML-DSA-65 控制面 CA 根证书
+  join_token_env: AGENTRELAY_JOIN_TOKEN              # 控制面 POST /api/v1/admin/relays 签发的一次性绑定 Token（首次 Enroll 原子消费）
+  ca_file: /etc/agentrelay/control-ca.pem            # ML-DSA-65 控制面 CA 根证书（或 ca_fetch_url）
+# name、domain、url 与单域名公网 TLS 证书均由 agentserver 在 Enroll 与 Watch 中权威下发，
+# 无需在 Relay 本地挂载静态 tls.crt/tls.key；加载有效证书后 /readyz 变 200 并随 RenewLease(ready=true) 放量。
 transports: { ws: /ws, xhttp: /x, httpupgrade: /up }
 cache: { ttl: 60s, max_entries: 100000 }
 stun: ":3478"                                        # 可选：P2P 反射地址
@@ -992,16 +1023,20 @@ internal/relay           纯 Hub：节点会话、控制流终结、Forwarder、
 internal/store           PostgreSQL 单一幂等 schema.sql、AES-256-GCM 密钥盒、Lease、async_jobs 队列、事件版本号与审计
 internal/sim             单进程多组件全链路仿真与集成测试框架
 proto/agentd/v1          wire.proto（数据面）与 control.proto（ControlService gRPC）
-deploy/helm/agentd       Kubernetes Helm Chart（多副本 agentserver、多副本 agentedge、独立 Relay 实例与 Gateway API 路由）
+deploy/helm/agentd       控制面核心 Helm Chart（多副本 agentserver、多副本 agentedge、PostgreSQL 与网关路由；不含 Relay）
+deploy/helm/agentrelay   独立中继 Helm Chart（按地域/云商独立部署单个 agentrelay，凭控制面一次性绑定 Token 接入）
 docs/                    design.md、protocol.md、architecture-comparison-and-methodology.md、OpenAPI 规范与配置参考
 ```
 
 ### 8.6 部署与运维要点
 
+- **核心控制面与 Relay 彻底拆分部署**：
+  - `deploy/helm/agentd` 仅部署中心控制面（`agentserver` 多副本 + `agentedge` 多副本 + 可选 `PostgreSQL`），Brand-New 安装时不预设任何外部 DNS Provider、Certificate Issuer、Domain 或 Relay。
+  - 管理员在控制台依次完成 **DNS Provider（`ready`）→ Certificate Issuer（`ready`）→ Domain（`ready`）** 配置后，再在控制台创建 Relay 获取一次性绑定 Token，并使用独立的 **`deploy/helm/agentrelay`** Chart（或裸机/Docker 容器）按地域独立部署与接入。
 - **Kubernetes Gateway API 暴露模式**：
   - `agentserver` 管理口使用 `HTTPRoute`；控制面 gRPC 优先内网直连或经 `TLSRoute` Passthrough（启用端到端 `ML-DSA-65` mTLS），经 L7 `GRPCRoute` 时切换短期 `ML-DSA-65` Bearer 模式。
   - `agentedge` 作为多副本 Deployment 挂载在通配 `TLSRoute`（`*.*.agent.<domain>`）之后。
-  - 每个 `agentrelay` 作为独立部署单元，挂载在各自精确域名的 `TLSRoute`（`relay-N.<domain>`）之后，持久化各自的 `ML-DSA-65` 私钥种子（32 字节）。
+  - 每个 `agentrelay` 作为独立 Helm release / 主机部署单元，挂载在各自精确域名的 `TLSRoute`（`relay-N.<domain>`）或独立 LoadBalancer 之后，持久化各自的 `ML-DSA-65` 私钥种子（32 字节），无需本地挂载公网 TLS Secret。
 - **高可用与升级顺序**：`agentserver` 多副本与 `agentedge` 多副本均可直接滚动升级零中断；协议字段只增不改，版本协商取交集。升级顺序为 `agentserver` → `agentedge` / `agentrelay` → `agentd`。
 - **备份与时钟**：`agentserver backup` 导出的 PostgreSQL 数据包含除节点私钥外的全部密封密钥，备份文件必须加密保管；`agentedge` 与 `agentrelay` 无持久业务状态，无需备份（仅需保留 Relay 密钥 Secret）。全网节点与服务端应启用 NTP，启动时校验时钟偏差并告警。
 - **故障自愈**：单个 `agentserver` 或 `agentedge` 副本宕机由负载均衡无感切换；单个 `agentrelay` 宕机时，连在其上的 `agentd` 实例自动从 `Welcome.relays` 切换至池中其他 Relay，控制面租约更新并广播失效即可恢复互通。
