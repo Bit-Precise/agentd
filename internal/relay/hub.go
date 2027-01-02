@@ -304,11 +304,11 @@ func (h *Hub) ServeConn(raw net.Conn) {
 	}
 	switch kind {
 	case pb.SessionKind_SESSION_NODE:
-		h.serveNodeMux(raw, mux, nodeInfo)
+		h.serveNodeMux(raw, conn, mux, nodeInfo)
 	case pb.SessionKind_SESSION_EDGE:
-		h.serveEdgeMux(mux, edgeInfo)
+		h.serveEdgeMux(conn, mux, edgeInfo)
 	case pb.SessionKind_SESSION_RELAY_PEER:
-		h.servePeerMux(mux, peerInfo, true)
+		h.servePeerMux(conn, mux, peerInfo, true)
 	default:
 		mux.Close()
 	}
@@ -346,11 +346,16 @@ func (h *Hub) decideNode(ch *pb.ClientHello, id identity.PublicKey, info **pb.No
 	return &pb.ServerHello{Status: pb.Status_OK, Workspace: n.Workspace, Name: n.Name, RoleCaps: n.RoleCaps}
 }
 
-func (h *Hub) serveNodeMux(raw net.Conn, mux *session.Mux, info *pb.NodeInfo) {
+func (h *Hub) serveNodeMux(raw net.Conn, conn *session.Conn, mux *session.Mux, info *pb.NodeInfo) {
 	ns := &nodeSession{id: info.Identity, ws: info.Workspace, name: info.Name, mux: mux, since: time.Now(), welcome: info.Welcome}
 	h.register(ns)
 	defer h.unregister(ns)
-	h.log.Info("node connected", "workspace", ns.ws, "node", ns.name, "addr", raw.RemoteAddr())
+	curve := ""
+	if conn != nil && conn.ChannelBound() {
+		curve = conn.OuterCurveID().String()
+	}
+	h.log.Info("node connected", "workspace", ns.ws, "node", ns.name, "addr", raw.RemoteAddr(),
+		"channel_bound", conn != nil && conn.ChannelBound(), "curve", curve)
 
 	timer := time.AfterFunc(ControlOpenTimeout, func() {
 		ns.cmu.Lock()
@@ -378,9 +383,13 @@ func (h *Hub) serveNodeMux(raw net.Conn, mux *session.Mux, info *pb.NodeInfo) {
 // serveEdgeMux accepts unidirectional SESSION_EDGE streams from a trusted
 // agentedge replica and delivers them directly to the local target service node
 // (no second policy lookup, no second hop).
-func (h *Hub) serveEdgeMux(mux *session.Mux, ep *pb.EdgePeerInfo) {
+func (h *Hub) serveEdgeMux(conn *session.Conn, mux *session.Mux, ep *pb.EdgePeerInfo) {
 	defer mux.Close()
-	h.log.Debug("edge session connected", "edge", ep.Name)
+	curve := ""
+	if conn != nil && conn.ChannelBound() {
+		curve = conn.OuterCurveID().String()
+	}
+	h.log.Info("edge session connected", "edge", ep.Name, "channel_bound", conn != nil && conn.ChannelBound(), "curve", curve)
 	for {
 		st, err := mux.AcceptStream()
 		if err != nil {
@@ -489,7 +498,7 @@ func (h *Hub) validateTransitHop(ri *pb.RelayInfo, prevRelay string, st *session
 // servePeerMux registers an accepted or dialed SESSION_RELAY_PEER session so
 // both sides can open 1-hop cross-relay streams on it, resolves simultaneous
 // dial races deterministically, and serves incoming streams until close.
-func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool) {
+func (h *Hub) servePeerMux(conn *session.Conn, mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool) {
 	entry := peerSessionEntry{mux: mux, inbound: inbound}
 	h.rmu.Lock()
 	existing := h.peerEntries[rp.Name]
@@ -546,7 +555,12 @@ func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool)
 			h.triggerMeshScan()
 		}
 	}()
-	h.log.Info("relay peer session ready", "peer_relay", rp.Name, "inbound", inbound)
+	curve := ""
+	if conn != nil && conn.ChannelBound() {
+		curve = conn.OuterCurveID().String()
+	}
+	h.log.Info("relay peer session ready", "peer_relay", rp.Name, "inbound", inbound,
+		"channel_bound", conn != nil && conn.ChannelBound(), "curve", curve)
 	for {
 		st, err := mux.AcceptStream()
 		if err != nil {
@@ -722,7 +736,7 @@ func (h *Hub) getPeerMux(ctx context.Context, targetRelay, fallbackURL string, f
 	if old != nil && old != mux {
 		_ = old.Close()
 	}
-	go h.servePeerMux(mux, info, false)
+	go h.servePeerMux(conn, mux, info, false)
 	return mux, nil
 }
 

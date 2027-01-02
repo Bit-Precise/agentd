@@ -352,8 +352,19 @@ func (a *Agent) connectOnce(ctx context.Context, cfg *Config, cert *pb.RelayCert
 	}()
 	a.health.SetHealthy(health.WarnSessionDisconnected)
 	a.health.SetHealthy(health.WarnNoRelayReachable)
-	a.setStatus(func(s *sessionStatus) { s.State = "ready"; s.Since = time.Now(); s.LastError = "" })
-	a.log.Info("session ready", "relay", body.Name, "name", sh.Name, "transport", kind)
+	outerCurve := ""
+	if conn.ChannelBound() {
+		outerCurve = conn.OuterCurveID().String()
+	}
+	a.setStatus(func(s *sessionStatus) {
+		s.State = "ready"
+		s.Since = time.Now()
+		s.LastError = ""
+		s.ChannelBound = conn.ChannelBound()
+		s.OuterCurve = outerCurve
+	})
+	a.log.Info("session ready", "relay", body.Name, "name", sh.Name, "transport", kind,
+		"channel_bound", conn.ChannelBound(), "curve", outerCurve)
 	if sh.Name != "" && sh.Name != cfg.Metadata.Name {
 		a.rename(sh.Name)
 	}

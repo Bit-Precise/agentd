@@ -810,6 +810,11 @@ func (s *Server) getRelayMux(ctx context.Context, name, fallbackURL string, fall
 		conn.Close()
 		return nil, err
 	}
+	curve := ""
+	if conn.ChannelBound() {
+		curve = conn.OuterCurveID().String()
+	}
+	s.log.Info("edge relay session established", "relay", name, "channel_bound", conn.ChannelBound(), "curve", curve)
 	s.rmu.Lock()
 	s.relayMuxes[name] = mux
 	delete(s.relayFailures, name)

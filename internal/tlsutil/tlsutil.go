@@ -144,6 +144,18 @@ func (s *Source) IsChallenge(h *tls.ClientHelloInfo) bool {
 	return false
 }
 
+// PreferredCurvePreferences puts post-quantum hybrid TLS 1.3 key exchanges
+// first while keeping classical curves as a fallback for non-PQ clients (e.g.
+// older browsers or third-party HTTP clients).
+var PreferredCurvePreferences = []tls.CurveID{
+	tls.X25519MLKEM768,
+	tls.SecP256r1MLKEM768,
+	tls.SecP384r1MLKEM1024,
+	tls.X25519,
+	tls.CurveP256,
+	tls.CurveP384,
+}
+
 // TLSConfig returns a server config; extra, when set, is consulted first
 // (agentrelay serves workspace certificates for service domains with it).
 func (s *Source) TLSConfig(extra func(*tls.ClientHelloInfo) *tls.Certificate) *tls.Config {
@@ -152,8 +164,9 @@ func (s *Source) TLSConfig(extra func(*tls.ClientHelloInfo) *tls.Certificate) *t
 		protos = append(protos, acme.ALPNProto)
 	}
 	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		NextProtos: protos,
+		MinVersion:       tls.VersionTLS12,
+		CurvePreferences: PreferredCurvePreferences,
+		NextProtos:       protos,
 		GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			if extra != nil && !s.IsChallenge(h) {
 				if c := extra(h); c != nil {

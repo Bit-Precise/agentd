@@ -98,14 +98,16 @@ func (a *Agent) netDial() func(ctx context.Context, network, addr string) (net.C
 }
 
 type sessionStatus struct {
-	State      string    `json:"state"`
-	Relay      string    `json:"relay"`
-	RelayURL   string    `json:"relay_url"`
-	Since      time.Time `json:"since"`
-	LastError  string    `json:"last_error,omitempty"`
-	Transport  string    `json:"transport"`
-	ClockSkew  string    `json:"clock_skew,omitempty"`
-	Reconnects int       `json:"reconnects"`
+	State        string    `json:"state"`
+	Relay        string    `json:"relay"`
+	RelayURL     string    `json:"relay_url"`
+	Since        time.Time `json:"since"`
+	LastError    string    `json:"last_error,omitempty"`
+	Transport    string    `json:"transport"`
+	ChannelBound bool      `json:"channel_bound"`
+	OuterCurve   string    `json:"outer_curve,omitempty"`
+	ClockSkew    string    `json:"clock_skew,omitempty"`
+	Reconnects   int       `json:"reconnects"`
 }
 
 // activeSession is one Ready session to a relay.

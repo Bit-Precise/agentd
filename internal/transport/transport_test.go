@@ -156,3 +156,68 @@ func TestDeadlinesDoNotKillConnections(t *testing.T) {
 		})
 	}
 }
+
+type tlsStateProvider interface {
+	TLSConnectionState() (tls.ConnectionState, bool)
+}
+
+func TestTransportExposesTLSStateForWSAndUpgradeOnly(t *testing.T) {
+	srvStates := make(chan bool, 4)
+	accept := func(c net.Conn) {
+		defer c.Close()
+		p, ok := c.(tlsStateProvider)
+		if ok {
+			cs, has := p.TLSConnectionState()
+			srvStates <- has && cs.Version == tls.VersionTLS13 && cs.CurveID == tls.X25519MLKEM768
+		} else {
+			srvStates <- false
+		}
+		_, _ = io.Copy(c, c)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/ws", WSHandler(accept))
+	mux.Handle("/up", UpgradeHandler(accept))
+	mux.Handle("/x/", XHTTPHandler("/x/", accept))
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+
+	for _, tc := range []struct {
+		kind      Kind
+		path      string
+		wantBound bool
+	}{
+		{WebSocket, "/ws", true},
+		{HTTPUpgrade, "/up", true},
+		{XHTTP, "/x", false},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			c, err := Dial(context.Background(), tc.kind, srv.URL+tc.path, Options{RootCAs: pool})
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			var cliPQ bool
+			if p, ok := c.(tlsStateProvider); ok {
+				if cs, has := p.TLSConnectionState(); has && cs.Version == tls.VersionTLS13 && cs.CurveID == tls.X25519MLKEM768 {
+					cliPQ = true
+				}
+			}
+			if cliPQ != tc.wantBound {
+				c.Close()
+				t.Fatalf("client PQ TLS state = %v, want %v", cliPQ, tc.wantBound)
+			}
+			roundTrip(t, c)
+			srvPQ := <-srvStates
+			if srvPQ != tc.wantBound {
+				t.Fatalf("server PQ TLS state = %v, want %v", srvPQ, tc.wantBound)
+			}
+		})
+	}
+}

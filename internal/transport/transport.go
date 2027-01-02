@@ -55,7 +55,19 @@ func (o Options) tlsConfig(host string) *tls.Config {
 	if name == "" {
 		name = host
 	}
-	return &tls.Config{ServerName: name, RootCAs: o.RootCAs, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+	return &tls.Config{
+		ServerName: name,
+		RootCAs:    o.RootCAs,
+		MinVersion: tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
+			tls.SecP256r1MLKEM768,
+			tls.SecP384r1MLKEM1024,
+			tls.X25519,
+			tls.CurveP256,
+		},
+		NextProtos: []string{"http/1.1"},
+	}
 }
 
 func (o Options) dialTCP(ctx context.Context, addr string) (net.Conn, error) {
@@ -116,8 +128,22 @@ func Dial(ctx context.Context, kind Kind, rawURL string, opts Options) (net.Conn
 }
 
 func dialWS(ctx context.Context, u *url.URL, opts Options) (net.Conn, error) {
+	var (
+		tlsMu    sync.Mutex
+		tlsState *tls.ConnectionState
+	)
 	tr := &http.Transport{
-		DialTLSContext:    func(ctx context.Context, _, _ string) (net.Conn, error) { return opts.dialTLS(ctx, u) },
+		DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			tc, err := opts.dialTLS(ctx, u)
+			if err != nil {
+				return nil, err
+			}
+			cs := tc.ConnectionState()
+			tlsMu.Lock()
+			tlsState = &cs
+			tlsMu.Unlock()
+			return tc, nil
+		},
 		ForceAttemptHTTP2: false,
 	}
 	hdr := http.Header{}
@@ -136,7 +162,14 @@ func dialWS(ctx context.Context, u *url.URL, opts Options) (net.Conn, error) {
 		return nil, err
 	}
 	c.SetReadLimit(4 << 20)
-	return wsConn{websocket.NetConn(context.Background(), c, websocket.MessageBinary)}, nil
+	tlsMu.Lock()
+	cs := tlsState
+	tlsMu.Unlock()
+	if cs == nil && resp != nil && resp.TLS != nil {
+		cp := *resp.TLS
+		cs = &cp
+	}
+	return wsConn{Conn: websocket.NetConn(context.Background(), c, websocket.MessageBinary), tlsState: cs}, nil
 }
 
 // wsConn hides deadlines from the layers above. coder/websocket's net.Conn
@@ -144,11 +177,23 @@ func dialWS(ctx context.Context, u *url.URL, opts Options) (net.Conn, error) {
 // yamux keeps a rolling write deadline on its connection, so an idle session
 // died at its first keepalive. The session layer enforces the handshake
 // timeout with its own timer and yamux keepalives detect dead peers.
-type wsConn struct{ net.Conn }
+type wsConn struct {
+	net.Conn
+	tlsState *tls.ConnectionState
+}
 
 func (wsConn) SetDeadline(time.Time) error      { return nil }
 func (wsConn) SetReadDeadline(time.Time) error  { return nil }
 func (wsConn) SetWriteDeadline(time.Time) error { return nil }
+
+// TLSConnectionState exposes the outer TLS state when the WebSocket runs over
+// a single TLS connection directly terminated by the peer.
+func (c wsConn) TLSConnectionState() (tls.ConnectionState, bool) {
+	if c.tlsState == nil {
+		return tls.ConnectionState{}, false
+	}
+	return *c.tlsState, true
+}
 
 func dialUpgrade(ctx context.Context, u *url.URL, opts Options) (net.Conn, error) {
 	tc, err := opts.dialTLS(ctx, u)
@@ -182,19 +227,25 @@ func dialUpgrade(ctx context.Context, u *url.URL, opts Options) (net.Conn, error
 		return nil, fmt.Errorf("http upgrade: unexpected status %s", resp.Status)
 	}
 	tc.SetDeadline(time.Time{})
-	return &bufConn{Conn: tc, r: br}, nil
+	cs := tc.ConnectionState()
+	return &bufConn{Conn: tc, r: br, tlsState: &cs}, nil
 }
 
 // WSHandler accepts WebSocket transport connections and runs accept for each,
 // blocking until accept returns.
 func WSHandler(accept func(net.Conn)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var cs *tls.ConnectionState
+		if r.TLS != nil {
+			cp := *r.TLS
+			cs = &cp
+		}
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{Subprotocol}, CompressionMode: websocket.CompressionDisabled})
 		if err != nil {
 			return
 		}
 		c.SetReadLimit(4 << 20)
-		accept(wsConn{websocket.NetConn(context.Background(), c, websocket.MessageBinary)})
+		accept(wsConn{Conn: websocket.NetConn(context.Background(), c, websocket.MessageBinary), tlsState: cs})
 	})
 }
 
@@ -206,6 +257,11 @@ func UpgradeHandler(accept func(net.Conn)) http.Handler {
 			http.Error(w, "upgrade required", http.StatusUpgradeRequired)
 			return
 		}
+		var cs *tls.ConnectionState
+		if r.TLS != nil {
+			cp := *r.TLS
+			cs = &cp
+		}
 		hj, ok := w.(http.Hijacker)
 		if !ok {
 			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
@@ -215,6 +271,12 @@ func UpgradeHandler(accept func(net.Conn)) http.Handler {
 		if err != nil {
 			return
 		}
+		if cs == nil {
+			if tc, ok := conn.(*tls.Conn); ok {
+				st := tc.ConnectionState()
+				cs = &st
+			}
+		}
 		_, err = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
 		if err == nil {
 			err = rw.Flush()
@@ -223,7 +285,7 @@ func UpgradeHandler(accept func(net.Conn)) http.Handler {
 			conn.Close()
 			return
 		}
-		accept(&bufConn{Conn: conn, r: rw.Reader})
+		accept(&bufConn{Conn: conn, r: rw.Reader, tlsState: cs})
 	})
 }
 
@@ -231,10 +293,20 @@ func UpgradeHandler(accept func(net.Conn)) http.Handler {
 // HTTP headers.
 type bufConn struct {
 	net.Conn
-	r *bufio.Reader
+	r        *bufio.Reader
+	tlsState *tls.ConnectionState
 }
 
 func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// TLSConnectionState exposes the outer TLS state when the upgrade runs over a
+// single TLS connection directly terminated by the peer.
+func (c *bufConn) TLSConnectionState() (tls.ConnectionState, bool) {
+	if c.tlsState == nil {
+		return tls.ConnectionState{}, false
+	}
+	return *c.tlsState, true
+}
 
 // Auto implements `transport: auto` (protocol 2.5): try kinds in order; after
 // `threshold` consecutive failures before a handshake completes, move on.

@@ -297,7 +297,8 @@ func (s *Server) tlsConfig() *tls.Config {
 		return s.certs.exactCert(name)
 	})
 	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion:       tls.VersionTLS12,
+		CurvePreferences: tlsutil.PreferredCurvePreferences,
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
 			sni := strings.ToLower(strings.TrimSuffix(h.ServerName, "."))
 			s.ownMu.RLock()
