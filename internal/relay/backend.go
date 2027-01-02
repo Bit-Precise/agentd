@@ -43,7 +43,7 @@ type Backend struct {
 	OnEnrolled   func(*pb.EnrollResponse)
 	Online       func() [][]byte
 	IsReady      func() bool
-	PeerStatus   func() (connected []string, failed []*pb.PeerDialFailure)
+	PeerStatus   func() (connected []string, failed []*pb.PeerDialFailure, rttMs map[string]uint32)
 
 	cache   *answerCache
 	mu      sync.Mutex

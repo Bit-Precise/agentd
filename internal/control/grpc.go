@@ -430,8 +430,8 @@ func (g *ControlGRPC) RenewLease(ctx context.Context, req *pb.LeaseRequest) (*pb
 		_ = g.C.st.TouchRelay(ctx, p.Name)
 		_ = g.C.st.SetRelayReady(ctx, p.Name, ready)
 		g.C.ApplyRelayLease(ctx, p.Name, ttl, req.FullSync, req.OnlineNodes, req.NewlyOnline, req.NewlyOffline)
-		if req.FullSync || len(req.ConnectedPeers) > 0 || len(req.FailedPeers) > 0 {
-			g.C.RecordRelayPeerState(ctx, p.Name, req.ConnectedPeers, req.FailedPeers)
+		if req.FullSync || len(req.ConnectedPeers) > 0 || len(req.FailedPeers) > 0 || len(req.PeerRttMs) > 0 {
+			g.C.RecordRelayPeerState(ctx, p.Name, req.ConnectedPeers, req.FailedPeers, req.PeerRttMs)
 		}
 		if prevReady != ready {
 			go g.C.BroadcastRoster(context.Background())

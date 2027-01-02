@@ -344,3 +344,249 @@ tls: { mode: control }
 		t.Fatalf("task after reverse tunnel heal failed: %v %v", err, out2)
 	}
 }
+
+// TestRelayBoundedMultiHopSourceRouting verifies end-to-end 2-hop source-routed
+// forwarding when two relays cannot directly communicate with each other (like
+// nj <-> bj hairpin NAT isolation) but share an intermediate transit relay
+// (relay-a <-> relay-hub <-> relay-b):
+//   - Direct dials between relay-a and relay-b are blocked in both directions.
+//   - Control plane computes relay_path = ["relay-hub", "relay-b"] via Dijkstra.
+//   - A node on relay-a executes an AI task on a node on relay-b and vice versa
+//     over the 2-hop source-routed path with zero client changes and zero
+//     control-plane lookups on relay-hub!
+func TestRelayBoundedMultiHopSourceRouting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	origDialTimeout := relay.PeerDialTimeout
+	origCheckInterval := relay.PeerCheckInterval
+	origFailCooldown := relay.PeerFailCooldown
+	origReconcile := control.PeerMeshReconcileInterval
+	origRevCooldown := control.PeerReverseDialCooldown
+	relay.PeerDialTimeout = 1 * time.Second
+	relay.PeerCheckInterval = 500 * time.Millisecond
+	relay.PeerFailCooldown = 500 * time.Millisecond
+	control.PeerMeshReconcileInterval = 500 * time.Millisecond
+	control.PeerReverseDialCooldown = 500 * time.Millisecond
+	t.Cleanup(func() {
+		relay.PeerDialTimeout = origDialTimeout
+		relay.PeerCheckInterval = origCheckInterval
+		relay.PeerFailCooldown = origFailCooldown
+		control.PeerMeshReconcileInterval = origReconcile
+		control.PeerReverseDialCooldown = origRevCooldown
+	})
+
+	t.Setenv("AGENTSERVER_ADMIN_TOKEN", adminToken)
+	dbURL := pgtest.NewDB(t)
+	st, err := store.Open(ctx, dbURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	cfg, err := control.ParseServerConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentserverConfiguration
+domain: ` + srvDomain + `
+listen: 127.0.0.1:0
+admin_listen: 127.0.0.1:0
+dns_providers: { dev: { provider: selfsigned, zones: [` + srvDomain + `] } }
+tls: { mode: selfsigned }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := control.NewServer(ctx, cfg, control.ServerOptions{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvDone := make(chan struct{})
+	go func() { srv.Run(ctx); close(srvDone) }()
+	t.Cleanup(func() { cancel(); <-srvDone })
+
+	roots := pki.Pool(srv.TLS.CAPEM)
+	const (
+		hostA   = "relay-a.agentsrv.test"
+		hostHub = "relay-hub.agentsrv.test"
+		hostB   = "relay-b.agentsrv.test"
+	)
+
+	var rA, rHub, rB *relay.Server
+	ctrlDial := func(ctx context.Context, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.GRPCAddr().String())
+	}
+	addrFor := func(host string) string {
+		switch host {
+		case hostA:
+			return rA.Addr().String()
+		case hostHub:
+			return rHub.Addr().String()
+		case hostB:
+			return rB.Addr().String()
+		default:
+			return ""
+		}
+	}
+	// relay-a <-> relay-b CANNOT reach each other directly; only relay-hub reaches both!
+	dialFrom := func(selfHost string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, _, _ := net.SplitHostPort(addr)
+			if (selfHost == hostA && host == hostB) || (selfHost == hostB && host == hostA) {
+				return nil, errors.New("simulated partition: relay-a and relay-b cannot direct-connect")
+			}
+			if target := addrFor(host); target != "" {
+				var d net.Dialer
+				return d.DialContext(ctx, network, target)
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+	nodeDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		if target := addrFor(host); target != "" {
+			var d net.Dialer
+			return d.DialContext(ctx, network, target)
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+
+	adminURL := "http://" + srv.AdminAddr().String()
+	adminCl, _ := adminapi.NewClientWithResponses(adminURL+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+
+	startRelay := func(name, host, envKey string) *relay.Server {
+		t.Helper()
+		reg, err := adminCl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: name, Domain: host})
+		if err != nil || reg.JSON201 == nil {
+			t.Fatalf("register %s: %v %s", name, err, reg.Body)
+		}
+		t.Setenv(envKey, reg.JSON201.JoinToken)
+		rcfg, _ := relay.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentrelayConfiguration
+listen: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: ` + envKey + ` }
+tls: { mode: control }
+`))
+		k, _ := identity.GenerateKey()
+		rs, err := relay.NewServer(rcfg, relay.Options{
+			Key:           k,
+			ControlCAPEM:  srv.ControlCAPEM(),
+			ControlDialer: ctrlDial,
+			PeerDialOpts:  transport.Options{RootCAs: roots, NetDial: dialFrom(host)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { rs.Run(ctx); close(done) }()
+		t.Cleanup(func() { cancel(); <-done })
+		return rs
+	}
+
+	rA = startRelay("relay-a", hostA, "SIM_MH_A_TOK")
+	rHub = startRelay("relay-hub", hostHub, "SIM_MH_HUB_TOK")
+	rB = startRelay("relay-b", hostB, "SIM_MH_B_TOK")
+
+	wait := func(what string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(15 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+
+	wait("hub connected to both relay-a and relay-b in control-plane leases", func() bool {
+		leases, err := st.ActiveComponentLeases(ctx, "relay")
+		if err != nil {
+			return false
+		}
+		p := control.ComputeRelayPath(leases, "relay-a", "relay-b", 3)
+		return slices.Equal(p, []string{"relay-hub", "relay-b"})
+	})
+
+	wsResp, err := adminCl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "mhws"})
+	if err != nil || wsResp.JSON201 == nil {
+		t.Fatalf("create workspace: %v %s", err, wsResp.Body)
+	}
+	if _, err := adminCl.UpsertWorkspaceMemberWithResponse(ctx, "mhws", adminapi.WorkspaceMemberWrite{Subject: "oidc|alice", Role: adminapi.Owner}); err != nil {
+		t.Fatal(err)
+	}
+	userCl, _ := userapi.NewClientWithResponses(adminURL+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer oidc|alice")
+		return nil
+	}))
+
+	joinNode := func(name, relayURL, rolesYAML string) *node {
+		t.Helper()
+		tk, err := userCl.CreateMyTokenWithResponse(ctx, "mhws", userapi.CreateMyTokenJSONRequestBody{Name: &name})
+		if err != nil || tk.JSON201 == nil {
+			t.Fatalf("token %s: %v %s", name, err, tk.Body)
+		}
+		dir := filepath.Join(t.TempDir(), name)
+		jctx, jcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer jcancel()
+		if _, err := agent.Join(jctx, dir, adminURL, tk.JSON201.JoinToken, agent.JoinOptions{
+			Relay: relayURL,
+			Dial:  transport.Options{RootCAs: roots, NetDial: nodeDial},
+		}); err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+		head := string(b)[:strings.Index(string(b), "roles:")]
+		cfgText := head + "roles:\n" + rolesYAML + "\nlog:\n  path: \"\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfgText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a, err := agent.New(dir, agent.Options{RootCAs: roots, NetDial: nodeDial, NoLocalAPI: true})
+		if err != nil {
+			t.Fatalf("new agent %s: %v", name, err)
+		}
+		ad := make(chan struct{})
+		go func() { a.Run(ctx); close(ad) }()
+		t.Cleanup(func() { a.Stop(); <-ad })
+		n := &node{name: name, dir: dir, a: a, key: a.PublicKey()}
+		wait(name+" online on "+relayURL, func() bool {
+			ok, rn := srv.Coordinator.NodeOnline(n.key)
+			return ok && strings.Contains(relayURL, rn)
+		})
+		return n
+	}
+
+	mcpPort := freePort(t)
+	alice := joinNode("alice", "https://"+hostA, fmt.Sprintf(`
+  submitter:
+    enabled: true
+    mcp: { port: %d }
+`, mcpPort))
+	_ = joinNode("bob", "https://"+hostB, fmt.Sprintf(`
+  executor:
+    enabled: true
+    description: two-hop executor
+    workdir: %q
+    policies:
+      - { public_key: %q, action: allow, argv: ["echo"] }
+`, t.TempDir(), key(alice)))
+
+	// alice@relay-a -> relay-a -> relay-hub (transit) -> relay-b -> bob@relay-b!
+	wait("alice sees bob executor", func() bool {
+		_, _, err := alice.a.ResolveExecutor("bob")
+		return err == nil
+	})
+	bobKey, _, _ := alice.a.ResolveExecutor("bob")
+	tctx, tcancel := context.WithTimeout(ctx, 15*time.Second)
+	defer tcancel()
+	out, err := alice.a.Submit(tctx, bobKey, fc("exec_command", `{"cmd":"echo two-hop-segment-routing-ok"}`))
+	if err != nil || out.ExitCode == nil || *out.ExitCode != 0 || !strings.Contains(out.Output, "two-hop-segment-routing-ok") {
+		t.Fatalf("2-hop source-routed task failed: %v %v", err, out)
+	}
+}

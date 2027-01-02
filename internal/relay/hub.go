@@ -52,6 +52,7 @@ type Hub struct {
 	peerSessions   map[string]*session.Mux // relay name -> active SESSION_RELAY_PEER mux
 	peerEntries    map[string]peerSessionEntry
 	peerSessionURL map[string]string
+	peerRTTMs      map[string]uint32
 	peerDialing    map[string]chan struct{}
 	peerFailures   map[string]peerFailure
 	meshWake       chan struct{}
@@ -98,6 +99,7 @@ func NewHub(name string, key identity.PrivateKey, backend *Backend, dialOpts tra
 		peerSessions:   map[string]*session.Mux{},
 		peerEntries:    map[string]peerSessionEntry{},
 		peerSessionURL: map[string]string{},
+		peerRTTMs:      map[string]uint32{},
 		peerDialing:    map[string]chan struct{}{},
 		peerFailures:   map[string]peerFailure{},
 		meshWake:       make(chan struct{}, 1),
@@ -153,6 +155,7 @@ func (h *Hub) applyRoster(r *pb.RosterUpdate) {
 			delete(h.peerSessions, name)
 			delete(h.peerEntries, name)
 			delete(h.peerSessionURL, name)
+			delete(h.peerRTTMs, name)
 			delete(h.peerFailures, name)
 			continue
 		}
@@ -450,6 +453,21 @@ func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool)
 	if old != nil && old != mux {
 		_ = old.Close()
 	}
+	// Measure initial link RTT asynchronously so Dijkstra sees fresh latency quickly.
+	go func(peerName string, m *session.Mux) {
+		if d, err := m.Ping(); err == nil {
+			ms := uint32(d.Milliseconds())
+			if ms == 0 {
+				ms = 1
+			}
+			h.rmu.Lock()
+			if h.peerSessions[peerName] == m {
+				h.peerRTTMs[peerName] = ms
+			}
+			h.rmu.Unlock()
+			h.backend.TriggerLease()
+		}
+	}(rp.Name, mux)
 	h.backend.TriggerLease()
 
 	defer func() {
@@ -458,6 +476,7 @@ func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool)
 		if h.peerSessions[rp.Name] == mux {
 			delete(h.peerSessions, rp.Name)
 			delete(h.peerEntries, rp.Name)
+			delete(h.peerRTTMs, rp.Name)
 			dropped = true
 		}
 		h.rmu.Unlock()
@@ -478,8 +497,10 @@ func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool)
 	}
 }
 
-// deliverFromPeer receives a 1-hop forwarded stream from a trusted peer relay
-// and delivers it directly to the local target node (never re-hops).
+// deliverFromPeer receives a source-routed stream from a trusted peer relay
+// (1-hop direct or bounded multi-hop transit). If this relay is the final hop,
+// it delivers directly to the local target node; otherwise it validates the
+// bounded loop-free relay_path and splices statelessly to the next peer hop.
 func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
 	trace := randomBytes(16)
 	st.SetReadDeadline(time.Now().Add(AckTimeout))
@@ -489,13 +510,23 @@ func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
 		return
 	}
 	st.SetReadDeadline(time.Time{})
+	if so.Relay != nil && len(so.Relay.TraceId) > 0 {
+		trace = so.Relay.TraceId
+	}
 	var body pb.OpenBody
 	if so.Open == nil || proto.Unmarshal(so.Open.Body, &body) != nil || (body.Kind != pb.Kind_KIND_TCP && body.Kind != pb.Kind_KIND_TASK) {
 		stream.Fail(st, pb.Status_BAD_REQUEST, "invalid peer StreamOpen", trace)
 		return
 	}
-	if !bytes.Equal(body.To, rp.PublicKey) {
-		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream body.to must equal sending relay", trace)
+	// Verify body.To belongs to a trusted relay:
+	//   - 1-hop legacy / direct: body.To == immediate sender rp.PublicKey
+	//   - multi-hop source route: body.To == origin relay in trusted roster
+	originTrusted := bytes.Equal(body.To, rp.PublicKey)
+	if !originTrusted {
+		_, originTrusted = h.isTrustedPeerRelay(body.To)
+	}
+	if !originTrusted {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream body.to is not a trusted relay", trace)
 		return
 	}
 	if !wire.Verify(body.From, wire.CtxOpen, so.Open.Body, so.Open.Sig) {
@@ -515,13 +546,50 @@ func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
 		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream missing target key", trace)
 		return
 	}
+
+	// Check explicit source-routed multi-hop path if present.
+	relayPath := so.GetRelay().GetRelayPath()
+	hopIdx := int(so.GetRelay().GetHopIndex())
+	if len(relayPath) > 0 {
+		maxHops := MaxRelayHops
+		if maxHops <= 0 {
+			maxHops = 3
+		}
+		if len(relayPath) > maxHops {
+			stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path exceeds max_hops", trace)
+			return
+		}
+		if hopIdx < 0 || hopIdx >= len(relayPath) || relayPath[hopIdx] != h.name {
+			stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path hop mismatch at "+h.name, trace)
+			return
+		}
+		// Enforce loop-free path (no duplicate relay names).
+		seen := make(map[string]bool, len(relayPath))
+		for _, hop := range relayPath {
+			if hop == "" || seen[hop] {
+				stream.Fail(st, pb.Status_BAD_REQUEST, "loop detected in relay_path", trace)
+				return
+			}
+			seen[hop] = true
+		}
+		// Intermediate transit hop: forward statelessly to relayPath[hopIdx+1].
+		if hopIdx+1 < len(relayPath) {
+			nextHop := relayPath[hopIdx+1]
+			if nextHop == rp.Name {
+				stream.Fail(st, pb.Status_BAD_REQUEST, "hairpin loop back to previous relay", trace)
+				return
+			}
+			so.Relay.HopIndex = uint32(hopIdx + 1)
+			h.forwardTransitHop(st, nextHop, &so, trace)
+			return
+		}
+	}
+
+	// Final hop: deliver to local target node.
 	target := h.session(targetKey)
 	if target == nil {
 		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "target node not connected to " + h.name, TraceId: trace})
 		return
-	}
-	if so.Relay != nil && len(so.Relay.TraceId) > 0 {
-		trace = so.Relay.TraceId
 	}
 	h.spliceToLocal(st, target, &so, trace, target.name)
 }

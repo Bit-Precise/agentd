@@ -211,6 +211,8 @@ message RelayInfo {
   bytes trace_id = 3;            // 16 字节，贯穿两条流的日志
   uint64 relayed_at = 4;         // Unix 毫秒
   bytes target = 5;              // 跨 Relay 转发时由源 Relay 标明目的节点公钥（SESSION_RELAY_PEER）
+  repeated string relay_path = 6; // 显式源路由（Segment Routing）中继序列：[下一跳, ..., 目标 Relay]（不含源 Relay；长度 <= max_hops）
+  uint32 hop_index = 7;          // 当前已到达 relay_path 的索引（接收该帧的 Relay 必须等于 relay_path[hop_index]）
 }
 
 // 每条流的第一条回复。status != OK 时发送方随后 RESET 该流。
@@ -678,6 +680,7 @@ message StreamRoute {
   string target_relay = 6;       // 目的节点当前在线所在的 Relay 名称
   string target_relay_url = 7;   // 目的 Relay 的 HTTPS URL（供 Edge / Peer 按需拨号）
   bytes target_relay_key = 8;    // 目的 Relay 的 ML-DSA-65 公钥
+  repeated string relay_path = 9; // 显式源路由中继序列：[第一跳, ..., target_relay]；直连 1-hop 时为 [target_relay]，2-hop 时为 [中转 Relay, target_relay]
 }
 
 // relay → agentserver：某节点在控制流上发来的消息；identity 是 relay 认证过的会话身份。

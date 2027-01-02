@@ -1518,6 +1518,8 @@ type RelayInfo struct {
 	TraceId       []byte                 `protobuf:"bytes,3,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`                 // 16 字节，贯穿两条流的日志
 	RelayedAt     uint64                 `protobuf:"varint,4,opt,name=relayed_at,json=relayedAt,proto3" json:"relayed_at,omitempty"`          // Unix 毫秒
 	Target        []byte                 `protobuf:"bytes,5,opt,name=target,proto3" json:"target,omitempty"`                                  // 跨 Relay 转发时由源 Relay 标明目的节点公钥（SESSION_RELAY_PEER）
+	RelayPath     []string               `protobuf:"bytes,6,rep,name=relay_path,json=relayPath,proto3" json:"relay_path,omitempty"`           // 显式源路由（Segment Routing）中继序列：[下一跳, ..., 目标 Relay]（不含源 Relay；长度 <= max_hops）
+	HopIndex      uint32                 `protobuf:"varint,7,opt,name=hop_index,json=hopIndex,proto3" json:"hop_index,omitempty"`             // 当前已到达 relay_path 的索引（接收该帧的 Relay 必须等于 relay_path[hop_index]）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1585,6 +1587,20 @@ func (x *RelayInfo) GetTarget() []byte {
 		return x.Target
 	}
 	return nil
+}
+
+func (x *RelayInfo) GetRelayPath() []string {
+	if x != nil {
+		return x.RelayPath
+	}
+	return nil
+}
+
+func (x *RelayInfo) GetHopIndex() uint32 {
+	if x != nil {
+		return x.HopIndex
+	}
+	return 0
 }
 
 // 每条流的第一条回复。status != OK 时发送方随后 RESET 该流。
@@ -5291,6 +5307,7 @@ type StreamRoute struct {
 	TargetRelay    string                 `protobuf:"bytes,6,opt,name=target_relay,json=targetRelay,proto3" json:"target_relay,omitempty"`            // 目的节点当前在线所在的 Relay 名称
 	TargetRelayUrl string                 `protobuf:"bytes,7,opt,name=target_relay_url,json=targetRelayUrl,proto3" json:"target_relay_url,omitempty"` // 目的 Relay 的 HTTPS URL（供 Edge / Peer 按需拨号）
 	TargetRelayKey []byte                 `protobuf:"bytes,8,opt,name=target_relay_key,json=targetRelayKey,proto3" json:"target_relay_key,omitempty"` // 目的 Relay 的 ML-DSA-65 公钥
+	RelayPath      []string               `protobuf:"bytes,9,rep,name=relay_path,json=relayPath,proto3" json:"relay_path,omitempty"`                  // 显式源路由中继序列：[第一跳, ..., target_relay]；直连 1-hop 时为 [target_relay]，2-hop 时为 [中转 Relay, target_relay]
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -5377,6 +5394,13 @@ func (x *StreamRoute) GetTargetRelayUrl() string {
 func (x *StreamRoute) GetTargetRelayKey() []byte {
 	if x != nil {
 		return x.TargetRelayKey
+	}
+	return nil
+}
+
+func (x *StreamRoute) GetRelayPath() []string {
+	if x != nil {
+		return x.RelayPath
 	}
 	return nil
 }
@@ -5785,14 +5809,17 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\fFunctionCall\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
-	"\targuments\x18\x03 \x01(\tR\targuments\"\x9f\x01\n" +
+	"\targuments\x18\x03 \x01(\tR\targuments\"\xdb\x01\n" +
 	"\tRelayInfo\x12\x1b\n" +
 	"\tfrom_name\x18\x01 \x01(\tR\bfromName\x12#\n" +
 	"\rrules_version\x18\x02 \x01(\x04R\frulesVersion\x12\x19\n" +
 	"\btrace_id\x18\x03 \x01(\fR\atraceId\x12\x1d\n" +
 	"\n" +
 	"relayed_at\x18\x04 \x01(\x04R\trelayedAt\x12\x16\n" +
-	"\x06target\x18\x05 \x01(\fR\x06target\"\xa8\x01\n" +
+	"\x06target\x18\x05 \x01(\fR\x06target\x12\x1d\n" +
+	"\n" +
+	"relay_path\x18\x06 \x03(\tR\trelayPath\x12\x1b\n" +
+	"\thop_index\x18\a \x01(\rR\bhopIndex\"\xa8\x01\n" +
 	"\x03Ack\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12#\n" +
@@ -6102,7 +6129,7 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\tworkspace\x18\x02 \x01(\tR\tworkspace\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12,\n" +
 	"\trole_caps\x18\x04 \x03(\x0e2\x0f.agentd.v1.RoleR\broleCaps\x12+\n" +
-	"\awelcome\x18\x05 \x01(\v2\x11.agentd.v1.SignedR\awelcome\"\x98\x03\n" +
+	"\awelcome\x18\x05 \x01(\v2\x11.agentd.v1.SignedR\awelcome\"\xb7\x03\n" +
 	"\vStreamRoute\x12B\n" +
 	"\vtarget_kind\x18\x01 \x01(\x0e2!.agentd.v1.StreamRoute.TargetKindR\n" +
 	"targetKind\x12\x16\n" +
@@ -6113,7 +6140,9 @@ const file_agentd_v1_wire_proto_rawDesc = "" +
 	"\rrules_version\x18\x05 \x01(\x04R\frulesVersion\x12!\n" +
 	"\ftarget_relay\x18\x06 \x01(\tR\vtargetRelay\x12(\n" +
 	"\x10target_relay_url\x18\a \x01(\tR\x0etargetRelayUrl\x12(\n" +
-	"\x10target_relay_key\x18\b \x01(\fR\x0etargetRelayKey\"B\n" +
+	"\x10target_relay_key\x18\b \x01(\fR\x0etargetRelayKey\x12\x1d\n" +
+	"\n" +
+	"relay_path\x18\t \x03(\tR\trelayPath\"B\n" +
 	"\n" +
 	"TargetKind\x12\n" +
 	"\n" +

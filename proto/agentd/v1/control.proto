@@ -73,6 +73,7 @@ message LeaseRequest {
   bool ready = 8;                          // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
   repeated string connected_peers = 9;     // 仅 Relay：当前活跃的 SESSION_RELAY_PEER 对端名称列表
   repeated PeerDialFailure failed_peers = 10; // 仅 Relay：近期拨号失败的对端列表（用于控制面调度反向连接）
+  map<string, uint32> peer_rtt_ms = 11;    // 仅 Relay：到各活跃对端 Peer 隧道的实测 RTT（毫秒，用于控制面 Dijkstra 最低延迟选路）
 }
 
 message LeaseResponse {

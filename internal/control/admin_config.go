@@ -155,6 +155,9 @@ func (a *Admin) apiRelay(ctx context.Context, r store.Relay) adminapi.Relay {
 		out.ConnectedSince = &since
 		peers := a.C.RelayConnectedPeers(r.Name)
 		out.ConnectedPeers = &peers
+		if rtts := a.C.RelayPeerRTTs(r.Name); len(rtts) > 0 {
+			out.PeerRttMs = &rtts
+		}
 	}
 	wss, _ := a.C.st.WorkspacesOfRelay(ctx, r.Name)
 	online := 0

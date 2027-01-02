@@ -1427,6 +1427,10 @@ export interface components {
             nodes_online?: number;
             /** @description 当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表 */
             readonly connected_peers?: string[];
+            /** @description 到各活跃对端 relay 隧道的实测 RTT（毫秒） */
+            readonly peer_rtt_ms?: {
+                [key: string]: number;
+            };
         };
         RelayCreate: {
             name: components["schemas"]["Label"];

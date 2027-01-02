@@ -6,15 +6,17 @@ import (
 	"sort"
 	"time"
 
+	"agentd/internal/session"
 	"agentd/internal/wire/pb"
 )
 
-// Peer mesh timers (variables so tests can shorten them).
+// Peer mesh timers & bounded multi-hop limits (variables so tests can shorten them).
 var (
 	PeerDialTimeout     = 8 * time.Second
 	PeerCheckInterval   = 30 * time.Second
 	PeerFailCooldown    = 30 * time.Second
 	PeerFailMaxCooldown = 2 * time.Minute
+	MaxRelayHops        = 3
 )
 
 type peerFailure struct {
@@ -25,9 +27,9 @@ type peerFailure struct {
 	nextTry  time.Time
 }
 
-// StartPeerMesh runs the periodic forward-connectivity check and handles
-// roster-driven initial dials plus control-plane reverse PeerDialCommands
-// until ctx ends.
+// StartPeerMesh runs the periodic forward-connectivity check, peer yamux RTT
+// probing, and handles roster-driven initial dials plus control-plane reverse
+// PeerDialCommands until ctx ends.
 func (h *Hub) StartPeerMesh(ctx context.Context) {
 	if ctx == nil {
 		return
@@ -52,8 +54,41 @@ func (h *Hub) StartPeerMesh(ctx context.Context) {
 		case <-h.meshWake:
 			h.reconcilePeers(ctx, false)
 		case <-t.C:
+			h.measurePeerRTTs()
 			h.reconcilePeers(ctx, true)
 		}
+	}
+}
+
+// measurePeerRTTs pings every active SESSION_RELAY_PEER yamux session to
+// refresh measured link RTTs for control-plane Dijkstra multi-hop routing.
+func (h *Hub) measurePeerRTTs() {
+	h.rmu.RLock()
+	active := make(map[string]*session.Mux, len(h.peerSessions))
+	for name, m := range h.peerSessions {
+		if m != nil && !m.IsClosed() {
+			active[name] = m
+		}
+	}
+	h.rmu.RUnlock()
+
+	for name, mux := range active {
+		peerName, m := name, mux
+		go func() {
+			d, err := m.Ping()
+			if err != nil {
+				return
+			}
+			ms := uint32(d.Milliseconds())
+			if ms == 0 {
+				ms = 1
+			}
+			h.rmu.Lock()
+			if h.peerSessions[peerName] == m {
+				h.peerRTTMs[peerName] = ms
+			}
+			h.rmu.Unlock()
+		}()
 	}
 }
 
@@ -64,9 +99,10 @@ func (h *Hub) triggerMeshScan() {
 	}
 }
 
-// PeerStatus returns the relay's current active peer names and recent failed
-// dial attempts for RenewLease reporting to agentserver.
-func (h *Hub) PeerStatus() (connected []string, failed []*pb.PeerDialFailure) {
+// PeerStatus returns the relay's current active peer names, recent failed
+// dial attempts, and measured peer tunnel RTTs (ms) for RenewLease reporting
+// to agentserver.
+func (h *Hub) PeerStatus() (connected []string, failed []*pb.PeerDialFailure, rttMs map[string]uint32) {
 	h.rmu.RLock()
 	defer h.rmu.RUnlock()
 
@@ -75,6 +111,12 @@ func (h *Hub) PeerStatus() (connected []string, failed []*pb.PeerDialFailure) {
 		if m != nil && !m.IsClosed() {
 			connected = append(connected, name)
 			connSet[name] = true
+			if ms := h.peerRTTMs[name]; ms > 0 {
+				if rttMs == nil {
+					rttMs = make(map[string]uint32, len(h.peerSessions))
+				}
+				rttMs[name] = ms
+			}
 		}
 	}
 	sort.Strings(connected)
@@ -95,13 +137,13 @@ func (h *Hub) PeerStatus() (connected []string, failed []*pb.PeerDialFailure) {
 		})
 	}
 	sort.Slice(failed, func(i, j int) bool { return failed[i].Peer < failed[j].Peer })
-	return connected, failed
+	return connected, failed, rttMs
 }
 
 // ConnectedPeers returns the sorted list of peer relay names that currently
 // have an active bidirectional SESSION_RELAY_PEER session on this Hub.
 func (h *Hub) ConnectedPeers() []string {
-	connected, _ := h.PeerStatus()
+	connected, _, _ := h.PeerStatus()
 	return connected
 }
 

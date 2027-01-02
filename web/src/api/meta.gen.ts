@@ -4172,6 +4172,14 @@ export const meta: Meta = {
                 "type": "string"
               },
               "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
+            },
+            "peer_rtt_ms": {
+              "type": "object",
+              "readOnly": true,
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "description": "到各活跃对端 relay 隧道的实测 RTT（毫秒）"
             }
           },
           "$name": "Relay"
@@ -4320,6 +4328,14 @@ export const meta: Meta = {
               "type": "string"
             },
             "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
+          },
+          "peer_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃对端 relay 隧道的实测 RTT（毫秒）"
           },
           "join_token": {
             "type": "string",
@@ -4610,6 +4626,14 @@ export const meta: Meta = {
               "type": "string"
             },
             "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
+          },
+          "peer_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃对端 relay 隧道的实测 RTT（毫秒）"
           }
         },
         "$name": "Relay"
@@ -4753,6 +4777,14 @@ export const meta: Meta = {
               "type": "string"
             },
             "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
+          },
+          "peer_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃对端 relay 隧道的实测 RTT（毫秒）"
           }
         },
         "$name": "Relay"
@@ -5995,6 +6027,14 @@ export const meta: Meta = {
               "type": "string"
             },
             "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
+          },
+          "peer_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃对端 relay 隧道的实测 RTT（毫秒）"
           }
         },
         "$name": "Relay"

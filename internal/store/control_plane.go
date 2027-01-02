@@ -32,10 +32,12 @@ type PeerFailureState struct {
 }
 
 // RelayPeerState is persisted in component_leases.peer_state for each relay so
-// every stateless agentserver replica sees the live peer connectivity graph.
+// every stateless agentserver replica sees the live peer connectivity graph
+// and measured link RTTs for bounded multi-hop Dijkstra routing.
 type RelayPeerState struct {
 	Connected []string           `json:"connected,omitempty"`
 	Failed    []PeerFailureState `json:"failed,omitempty"`
+	RTTMs     map[string]uint32  `json:"rtt_ms,omitempty"`
 }
 
 // ComponentLease is an active lease for a relay or edge process.

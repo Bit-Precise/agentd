@@ -1,6 +1,7 @@
 package control
 
 import (
+	"container/heap"
 	"context"
 	"sort"
 	"time"
@@ -9,12 +10,23 @@ import (
 	"agentd/internal/wire/pb"
 )
 
-// Peer mesh reconciliation tuning knobs (variables so tests can shorten them).
+// Peer mesh reconciliation & bounded multi-hop routing tuning knobs.
 var (
 	PeerMeshReconcileInterval  = 25 * time.Second
 	PeerReverseDialCooldown    = 20 * time.Second
 	PeerBothFailedRetryBackoff = 90 * time.Second
 	PeerFailureFreshWindow     = 3 * time.Minute
+
+	// MaxRelayHops caps the number of peer-relay hops in a source-routed path
+	// (e.g. 3 allows edge-A -> hub-1 -> hub-2 -> edge-B; 1 is direct 1-hop).
+	MaxRelayHops = 3
+	// DefaultPeerLinkRTTMs is the assumed link cost when a peer hasn't reported
+	// an RTT measurement yet.
+	DefaultPeerLinkRTTMs uint32 = 50
+	// PeerHopPenaltyMs is added per hop in Dijkstra so direct links are
+	// preferred over marginal multi-hop detours while clearly faster transit
+	// paths still win.
+	PeerHopPenaltyMs uint32 = 10
 )
 
 func peerPairKey(a, b string) string {
@@ -24,10 +36,10 @@ func peerPairKey(a, b string) string {
 	return b + "|" + a
 }
 
-// RecordRelayPeerState persists a relay's connected/failed peer snapshot onto
-// its component_leases row and immediately schedules reverse PeerDialCommands
-// for any newly reported forward dial failures.
-func (c *Coordinator) RecordRelayPeerState(ctx context.Context, relayName string, connected []string, failed []*pb.PeerDialFailure) {
+// RecordRelayPeerState persists a relay's connected/failed peer snapshot and
+// measured link RTTs onto its component_leases row and immediately schedules
+// reverse PeerDialCommands for any newly reported forward dial failures.
+func (c *Coordinator) RecordRelayPeerState(ctx context.Context, relayName string, connected []string, failed []*pb.PeerDialFailure, peerRTTMs map[string]uint32) {
 	if c == nil || c.st == nil || relayName == "" {
 		return
 	}
@@ -41,6 +53,18 @@ func (c *Coordinator) RecordRelayPeerState(ctx context.Context, relayName string
 		state.Connected = append(state.Connected, p)
 	}
 	sort.Strings(state.Connected)
+
+	if len(peerRTTMs) > 0 {
+		rtts := make(map[string]uint32, len(seenConn))
+		for p, ms := range peerRTTMs {
+			if seenConn[p] && ms > 0 {
+				rtts[p] = ms
+			}
+		}
+		if len(rtts) > 0 {
+			state.RTTMs = rtts
+		}
+	}
 
 	seenFail := map[string]bool{}
 	for _, f := range failed {
@@ -259,4 +283,181 @@ func (c *Coordinator) RelayConnectedPeers(name string) []string {
 		return nil
 	}
 	return append([]string(nil), l.PeerState.Connected...)
+}
+
+// RelayPeerRTTs returns the measured peer tunnel RTTs (ms) for relayName.
+func (c *Coordinator) RelayPeerRTTs(name string) map[string]int {
+	rl, err := c.st.ActiveComponentLeases(context.Background(), "relay")
+	if err != nil {
+		return nil
+	}
+	l, ok := rl[name]
+	if !ok || len(l.PeerState.RTTMs) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(l.PeerState.RTTMs))
+	for k, v := range l.PeerState.RTTMs {
+		out[k] = int(v)
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- bounded multi-hop Dijkstra pathfinder
+
+// ComputeRelayPath computes the lowest-cost loop-free source-routed relay path
+// from srcRelay to dstRelay (excluding srcRelay, ending with dstRelay) over the
+// live undirected peer graph in leases, bounded to at most maxHops hops.
+//
+// Returns nil when srcRelay == dstRelay, srcRelay is empty, or no bounded path
+// exists (callers fall back to direct [dstRelay] on-demand dial).
+func ComputeRelayPath(leases map[string]store.ComponentLease, srcRelay, dstRelay string, maxHops int) []string {
+	if srcRelay == "" || dstRelay == "" || srcRelay == dstRelay || maxHops <= 0 {
+		return nil
+	}
+	// Build undirected adjacency map: edge cost = measured RTT (ms) + hop penalty.
+	// Using min/average of both endpoints' reported RTT handles unilateral reporting.
+	type edge struct {
+		to   string
+		cost uint64
+	}
+	rawAdj := make(map[string]map[string]uint32, len(leases))
+	addEdge := func(u, v string, rtt uint32) {
+		if u == "" || v == "" || u == v {
+			return
+		}
+		if rawAdj[u] == nil {
+			rawAdj[u] = map[string]uint32{}
+		}
+		if cur, ok := rawAdj[u][v]; !ok || (rtt > 0 && (cur == 0 || rtt < cur)) {
+			rawAdj[u][v] = rtt
+		}
+	}
+	for name, l := range leases {
+		if !l.Ready {
+			continue
+		}
+		for _, peer := range l.PeerState.Connected {
+			if pl, ok := leases[peer]; !ok || !pl.Ready {
+				continue
+			}
+			rtt := l.PeerState.RTTMs[peer]
+			addEdge(name, peer, rtt)
+			addEdge(peer, name, rtt)
+		}
+	}
+	// Fast path: if srcRelay has a direct active edge to dstRelay, check whether
+	// any multi-hop path could beat it; Dijkstra over the bounded graph handles
+	// both direct 1-hop and lower-latency multi-hop uniformly.
+	if len(rawAdj[srcRelay]) == 0 || len(rawAdj[dstRelay]) == 0 {
+		return nil
+	}
+
+	adj := make(map[string][]edge, len(rawAdj))
+	for u, nbrs := range rawAdj {
+		list := make([]edge, 0, len(nbrs))
+		for v, rtt := range nbrs {
+			w := rtt
+			if w == 0 {
+				w = DefaultPeerLinkRTTMs
+			}
+			list = append(list, edge{to: v, cost: uint64(w) + uint64(PeerHopPenaltyMs)})
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].to < list[j].to })
+		adj[u] = list
+	}
+
+	// Bounded-hop Dijkstra over state (node, hops).
+	type stateKey struct {
+		node string
+		hops int
+	}
+	pq := &dijkstraHeap{}
+	heap.Init(pq)
+	best := map[stateKey]uint64{{node: srcRelay, hops: 0}: 0}
+	heap.Push(pq, dijkstraItem{node: srcRelay, hops: 0, cost: 0, path: nil})
+
+	var bestDstPath []string
+	var bestDstCost uint64
+	found := false
+
+	for pq.Len() > 0 {
+		cur := heap.Pop(pq).(dijkstraItem)
+		if cur.cost > best[stateKey{node: cur.node, hops: cur.hops}] {
+			continue
+		}
+		if found && cur.cost > bestDstCost {
+			break
+		}
+		if cur.node == dstRelay {
+			if !found || cur.cost < bestDstCost || (cur.cost == bestDstCost && len(cur.path) < len(bestDstPath)) {
+				found = true
+				bestDstCost = cur.cost
+				bestDstPath = cur.path
+			}
+			continue
+		}
+		if cur.hops >= maxHops {
+			continue
+		}
+		for _, e := range adj[cur.node] {
+			// Enforce simple loop-free path.
+			if e.to == srcRelay {
+				continue
+			}
+			visited := false
+			for _, p := range cur.path {
+				if p == e.to {
+					visited = true
+					break
+				}
+			}
+			if visited {
+				continue
+			}
+			nc := cur.cost + e.cost
+			nh := cur.hops + 1
+			if found && nc > bestDstCost {
+				continue
+			}
+			sk := stateKey{node: e.to, hops: nh}
+			if prev, ok := best[sk]; ok && prev <= nc {
+				continue
+			}
+			best[sk] = nc
+			nextPath := make([]string, len(cur.path)+1)
+			copy(nextPath, cur.path)
+			nextPath[len(cur.path)] = e.to
+			heap.Push(pq, dijkstraItem{node: e.to, hops: nh, cost: nc, path: nextPath})
+		}
+	}
+	return bestDstPath
+}
+
+type dijkstraItem struct {
+	node string
+	hops int
+	cost uint64
+	path []string
+}
+
+type dijkstraHeap []dijkstraItem
+
+func (h dijkstraHeap) Len() int { return len(h) }
+func (h dijkstraHeap) Less(i, j int) bool {
+	if h[i].cost != h[j].cost {
+		return h[i].cost < h[j].cost
+	}
+	if h[i].hops != h[j].hops {
+		return h[i].hops < h[j].hops
+	}
+	return h[i].node < h[j].node
+}
+func (h dijkstraHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *dijkstraHeap) Push(x any)   { *h = append(*h, x.(dijkstraItem)) }
+func (h *dijkstraHeap) Pop() any {
+	old := *h
+	n := len(old)
+	it := old[n-1]
+	*h = old[:n-1]
+	return it
 }

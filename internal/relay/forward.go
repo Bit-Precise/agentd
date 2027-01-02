@@ -107,14 +107,27 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 		return
 	}
 
-	// 2. Cross-relay 1-hop delivery via SESSION_RELAY_PEER when target is on another relay.
+	// 2. Cross-relay delivery (direct 1-hop or bounded source-routed multi-hop
+	// via SESSION_RELAY_PEER) when target is on another relay.
 	if route.TargetRelay != "" && route.TargetRelay != h.name {
-		so.Relay = &pb.RelayInfo{FromName: ns.name, RulesVersion: route.RulesVersion, TraceId: trace, RelayedAt: uint64(time.Now().UnixMilli()), Target: route.Target}
+		relayPath := route.RelayPath
+		if len(relayPath) == 0 {
+			relayPath = []string{route.TargetRelay}
+		}
+		so.Relay = &pb.RelayInfo{
+			FromName:     ns.name,
+			RulesVersion: route.RulesVersion,
+			TraceId:      trace,
+			RelayedAt:    uint64(time.Now().UnixMilli()),
+			Target:       route.Target,
+			RelayPath:    relayPath,
+			HopIndex:     0,
+		}
 		retry := h.forwardViaPeer(st, route, &so, trace, true)
 		if !retry {
 			return
 		}
-		// Stale target_relay returned TARGET_OFFLINE: refresh from control plane once.
+		// Stale target_relay or broken transit path: refresh from control plane once.
 		h.backend.ForgetWorkspace(body.Workspace)
 		a2, err2 := lookup(fresh)
 		if err2 != nil || a2.Status != pb.Status_OK || a2.GetRoute() == nil {
@@ -123,10 +136,18 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 		}
 		r2 := a2.GetRoute()
 		if target := h.session(r2.Target); target != nil {
+			so.Relay.RelayPath = nil
+			so.Relay.HopIndex = 0
 			h.spliceToLocal(st, target, &so, trace, r2.TargetName)
 			return
 		}
-		if r2.TargetRelay != "" && r2.TargetRelay != h.name && r2.TargetRelay != route.TargetRelay {
+		if r2.TargetRelay != "" && r2.TargetRelay != h.name {
+			p2 := r2.RelayPath
+			if len(p2) == 0 {
+				p2 = []string{r2.TargetRelay}
+			}
+			so.Relay.RelayPath = p2
+			so.Relay.HopIndex = 0
 			_ = h.forwardViaPeer(st, r2, &so, trace, false)
 			return
 		}
@@ -138,14 +159,24 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 }
 
 func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.StreamOpen, trace []byte, allowRetry bool) (shouldRetry bool) {
+	nextHop := route.TargetRelay
+	fallbackURL := route.TargetRelayUrl
+	fallbackKey := route.TargetRelayKey
+	if path := so.GetRelay().GetRelayPath(); len(path) > 0 {
+		nextHop = path[0]
+		if nextHop != route.TargetRelay {
+			fallbackURL = ""
+			fallbackKey = nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), AckTimeout)
-	pmux, err := h.getPeerMux(ctx, route.TargetRelay, route.TargetRelayUrl, route.TargetRelayKey)
+	pmux, err := h.getPeerMux(ctx, nextHop, fallbackURL, fallbackKey)
 	cancel()
 	if err != nil {
 		if allowRetry {
 			return true
 		}
-		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "peer relay " + route.TargetRelay + " unreachable: " + err.Error(), RulesVersion: route.RulesVersion, TraceId: trace})
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "peer relay " + nextHop + " unreachable: " + err.Error(), RulesVersion: route.RulesVersion, TraceId: trace})
 		return false
 	}
 	octx, ocancel := context.WithTimeout(context.Background(), AckTimeout)
@@ -155,7 +186,7 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 		if allowRetry {
 			return true
 		}
-		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "cannot open stream on peer relay " + route.TargetRelay, RulesVersion: route.RulesVersion, TraceId: trace})
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "cannot open stream on peer relay " + nextHop, RulesVersion: route.RulesVersion, TraceId: trace})
 		return false
 	}
 	if err := wire.WriteMsg(out, so); err != nil {
@@ -179,7 +210,7 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 	ack, err := stream.ReadAck(out, AckTimeout)
 	if err != nil {
 		out.Reset()
-		stream.Fail(st, pb.Status_TIMEOUT, "no Ack from peer relay "+route.TargetRelay, trace)
+		stream.Fail(st, pb.Status_TIMEOUT, "no Ack from peer relay "+nextHop, trace)
 		return false
 	}
 	if len(ack.TraceId) == 0 {
@@ -188,7 +219,7 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 	if ack.Status != pb.Status_OK {
 		out.Reset()
 		if ack.Status == pb.Status_TARGET_OFFLINE {
-			// Target may have migrated relays; drop stale route cache entry immediately.
+			// Target may have migrated relays or transit path changed; drop stale cache immediately.
 			h.backend.Forget(route.Target)
 		}
 		stream.Reject(st, ack)
@@ -207,6 +238,64 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 	st.Close()
 	out.Close()
 	return false
+}
+
+// forwardTransitHop relays an intermediate source-routed stream to nextHop
+// over SESSION_RELAY_PEER without consulting agentserver.
+func (h *Hub) forwardTransitHop(st *session.Stream, nextHop string, so *pb.StreamOpen, trace []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), AckTimeout)
+	pmux, err := h.getPeerMux(ctx, nextHop, "", nil)
+	cancel()
+	if err != nil {
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "transit next hop " + nextHop + " unreachable: " + err.Error(), TraceId: trace})
+		return
+	}
+	octx, ocancel := context.WithTimeout(context.Background(), AckTimeout)
+	out, err := pmux.OpenStream(octx)
+	ocancel()
+	if err != nil {
+		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "cannot open transit stream to " + nextHop, TraceId: trace})
+		return
+	}
+	if err := wire.WriteMsg(out, so); err != nil {
+		out.Reset()
+		stream.Fail(st, pb.Status_TARGET_OFFLINE, "transit write failed", trace)
+		return
+	}
+	up := make(chan struct{})
+	go func() {
+		defer close(up)
+		if _, err := copyHalf(out, st); err != nil {
+			out.Reset()
+			st.Reset()
+		}
+	}()
+	ack, err := stream.ReadAck(out, AckTimeout)
+	if err != nil {
+		out.Reset()
+		stream.Fail(st, pb.Status_TIMEOUT, "no Ack from transit hop "+nextHop, trace)
+		return
+	}
+	if len(ack.TraceId) == 0 {
+		ack.TraceId = trace
+	}
+	if ack.Status != pb.Status_OK {
+		out.Reset()
+		stream.Reject(st, ack)
+		return
+	}
+	if err := wire.WriteMsg(st, ack); err != nil {
+		out.Reset()
+		st.Reset()
+		return
+	}
+	if _, err := copyHalf(st, out); err != nil {
+		out.Reset()
+		st.Reset()
+	}
+	<-up
+	st.Close()
+	out.Close()
 }
 
 func (h *Hub) spliceToLocal(st *session.Stream, target *nodeSession, so *pb.StreamOpen, trace []byte, targetName string) {
