@@ -278,6 +278,7 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.ControlGRPC.RunNotifyListener(ctx)
 	go s.Jobs.Run(ctx)
 	go s.Coordinator.RenewLoop(ctx)
+	go s.Coordinator.PeerMeshLoop(ctx)
 	go s.Certs.Loop(ctx)
 	go s.maintenanceLoop(ctx)
 

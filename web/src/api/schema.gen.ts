@@ -1425,6 +1425,8 @@ export interface components {
             /** Format: date-time */
             connected_since?: string;
             nodes_online?: number;
+            /** @description 当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表 */
+            readonly connected_peers?: string[];
         };
         RelayCreate: {
             name: components["schemas"]["Label"];

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -23,11 +24,26 @@ type Edge struct {
 	LastSeen    *time.Time
 }
 
+// PeerFailureState records a relay's most recent failed dial attempt to a peer.
+type PeerFailureState struct {
+	Peer     string `json:"peer"`
+	Error    string `json:"error,omitempty"`
+	FailedAt int64  `json:"failed_at,omitempty"`
+}
+
+// RelayPeerState is persisted in component_leases.peer_state for each relay so
+// every stateless agentserver replica sees the live peer connectivity graph.
+type RelayPeerState struct {
+	Connected []string           `json:"connected,omitempty"`
+	Failed    []PeerFailureState `json:"failed,omitempty"`
+}
+
 // ComponentLease is an active lease for a relay or edge process.
 type ComponentLease struct {
 	Kind      string // "relay" | "edge"
 	Name      string
 	Ready     bool
+	PeerState RelayPeerState
 	ExpiresAt time.Time
 	UpdatedAt time.Time
 }
@@ -128,9 +144,20 @@ func (s *Store) RenewComponentLease(ctx context.Context, kind, name string, ttl 
 	return err
 }
 
+// UpdateComponentPeerState persists a relay's reported connected and failed peer
+// sets onto its active component_leases row.
+func (s *Store) UpdateComponentPeerState(ctx context.Context, kind, name string, state RelayPeerState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `UPDATE component_leases SET peer_state=$3, updated_at=now() WHERE kind=$1 AND name=$2`, kind, name, raw)
+	return err
+}
+
 // ActiveComponentLeases returns all unexpired leases of the given kind ("relay" or "edge").
 func (s *Store) ActiveComponentLeases(ctx context.Context, kind string) (map[string]ComponentLease, error) {
-	rows, err := s.pool.Query(ctx, `SELECT kind, name, ready, expires_at, updated_at FROM component_leases WHERE kind=$1 AND expires_at > now()`, kind)
+	rows, err := s.pool.Query(ctx, `SELECT kind, name, ready, peer_state, expires_at, updated_at FROM component_leases WHERE kind=$1 AND expires_at > now()`, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -138,8 +165,12 @@ func (s *Store) ActiveComponentLeases(ctx context.Context, kind string) (map[str
 	out := map[string]ComponentLease{}
 	for rows.Next() {
 		var l ComponentLease
-		if err := rows.Scan(&l.Kind, &l.Name, &l.Ready, &l.ExpiresAt, &l.UpdatedAt); err != nil {
+		var rawPeer []byte
+		if err := rows.Scan(&l.Kind, &l.Name, &l.Ready, &rawPeer, &l.ExpiresAt, &l.UpdatedAt); err != nil {
 			return nil, err
+		}
+		if len(rawPeer) > 0 {
+			_ = json.Unmarshal(rawPeer, &l.PeerState)
 		}
 		out[l.Name] = l
 	}

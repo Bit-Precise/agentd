@@ -44,13 +44,23 @@ type Hub struct {
 	sessions map[string]*nodeSession
 	stamps   map[string][]byte
 
-	rmu           sync.RWMutex
-	peerRelays    map[string]*pb.RelayPeerInfo // relay name -> info
-	peerRelayKeys map[string]*pb.RelayPeerInfo // raw pubkey -> info
-	edges         map[string]*pb.EdgePeerInfo  // raw pubkey -> info
-	edgeList      []*pb.EdgePeerInfo
-	peerSessions  map[string]*session.Mux // relay name -> active SESSION_RELAY_PEER mux
-	peerDialing   map[string]chan struct{}
+	rmu            sync.RWMutex
+	peerRelays     map[string]*pb.RelayPeerInfo // relay name -> info
+	peerRelayKeys  map[string]*pb.RelayPeerInfo // raw pubkey -> info
+	edges          map[string]*pb.EdgePeerInfo  // raw pubkey -> info
+	edgeList       []*pb.EdgePeerInfo
+	peerSessions   map[string]*session.Mux // relay name -> active SESSION_RELAY_PEER mux
+	peerEntries    map[string]peerSessionEntry
+	peerSessionURL map[string]string
+	peerDialing    map[string]chan struct{}
+	peerFailures   map[string]peerFailure
+	meshWake       chan struct{}
+	meshCtx        context.Context
+}
+
+type peerSessionEntry struct {
+	mux     *session.Mux
+	inbound bool
 }
 
 type nodeSession struct {
@@ -73,25 +83,31 @@ func NewHub(name string, key identity.PrivateKey, backend *Backend, dialOpts tra
 		log = slog.Default()
 	}
 	h := &Hub{
-		name:          name,
-		key:           key,
-		pub:           identity.Public(key),
-		backend:       backend,
-		dialOpts:      dialOpts,
-		log:           log,
-		nonces:        wire.NewNonceCache(wire.NonceCacheTTL, 200000),
-		sessions:      map[string]*nodeSession{},
-		stamps:        map[string][]byte{},
-		peerRelays:    map[string]*pb.RelayPeerInfo{},
-		peerRelayKeys: map[string]*pb.RelayPeerInfo{},
-		edges:         map[string]*pb.EdgePeerInfo{},
-		peerSessions:  map[string]*session.Mux{},
-		peerDialing:   map[string]chan struct{}{},
+		name:           name,
+		key:            key,
+		pub:            identity.Public(key),
+		backend:        backend,
+		dialOpts:       dialOpts,
+		log:            log,
+		nonces:         wire.NewNonceCache(wire.NonceCacheTTL, 200000),
+		sessions:       map[string]*nodeSession{},
+		stamps:         map[string][]byte{},
+		peerRelays:     map[string]*pb.RelayPeerInfo{},
+		peerRelayKeys:  map[string]*pb.RelayPeerInfo{},
+		edges:          map[string]*pb.EdgePeerInfo{},
+		peerSessions:   map[string]*session.Mux{},
+		peerEntries:    map[string]peerSessionEntry{},
+		peerSessionURL: map[string]string{},
+		peerDialing:    map[string]chan struct{}{},
+		peerFailures:   map[string]peerFailure{},
+		meshWake:       make(chan struct{}, 1),
 	}
 	backend.OnDeliver = h.deliver
 	backend.OnInvalidate = h.invalidate
 	backend.OnRoster = h.applyRoster
+	backend.OnPeerDial = h.handlePeerDialCommand
 	backend.Online = h.online
+	backend.PeerStatus = h.PeerStatus
 	return h
 }
 
@@ -108,21 +124,51 @@ func (h *Hub) SetName(name string) {
 		}
 	}
 	h.rmu.Unlock()
+	h.triggerMeshScan()
 }
 
 func (h *Hub) applyRoster(r *pb.RosterUpdate) {
 	if r == nil {
 		return
 	}
+	var toClose []*session.Mux
 	h.rmu.Lock()
 	h.peerRelays = map[string]*pb.RelayPeerInfo{}
 	h.peerRelayKeys = map[string]*pb.RelayPeerInfo{}
+	active := make(map[string]*pb.RelayPeerInfo, len(r.Relays))
 	for _, rp := range r.Relays {
 		if rp.Name == h.name {
 			continue
 		}
 		h.peerRelays[rp.Name] = rp
 		h.peerRelayKeys[string(rp.PublicKey)] = rp
+		active[rp.Name] = rp
+	}
+	// Reset failure backoff if a peer's URL changed (e.g. port updated via UpdateRelay),
+	// and close sessions for peers that were removed from the roster.
+	for name, m := range h.peerSessions {
+		rp, exists := active[name]
+		if !exists {
+			toClose = append(toClose, m)
+			delete(h.peerSessions, name)
+			delete(h.peerEntries, name)
+			delete(h.peerSessionURL, name)
+			delete(h.peerFailures, name)
+			continue
+		}
+		if prevURL := h.peerSessionURL[name]; prevURL != "" && rp.Url != "" && prevURL != rp.Url {
+			delete(h.peerFailures, name)
+		}
+	}
+	for name, pf := range h.peerFailures {
+		rp, exists := active[name]
+		if !exists || !rp.Online || !rp.Ready {
+			delete(h.peerFailures, name)
+			continue
+		}
+		if pf.url != "" && rp.Url != "" && pf.url != rp.Url {
+			delete(h.peerFailures, name)
+		}
 	}
 	h.edges = map[string]*pb.EdgePeerInfo{}
 	h.edgeList = nil
@@ -131,6 +177,11 @@ func (h *Hub) applyRoster(r *pb.RosterUpdate) {
 		h.edgeList = append(h.edgeList, ep)
 	}
 	h.rmu.Unlock()
+
+	for _, m := range toClose {
+		_ = m.Close()
+	}
+	h.triggerMeshScan()
 }
 
 func (h *Hub) isTrustedEdge(pub []byte) (*pb.EdgePeerInfo, bool) {
@@ -253,7 +304,7 @@ func (h *Hub) ServeConn(raw net.Conn) {
 	case pb.SessionKind_SESSION_EDGE:
 		h.serveEdgeMux(mux, edgeInfo)
 	case pb.SessionKind_SESSION_RELAY_PEER:
-		h.servePeerMux(mux, peerInfo)
+		h.servePeerMux(mux, peerInfo, true)
 	default:
 		mux.Close()
 	}
@@ -373,25 +424,51 @@ func (h *Hub) deliverFromEdge(st *session.Stream, ep *pb.EdgePeerInfo) {
 	h.spliceToLocal(st, target, &so, trace, target.name)
 }
 
-// servePeerMux registers an accepted SESSION_RELAY_PEER session so both sides
-// can open 1-hop cross-relay streams on it, and serves incoming streams.
-func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo) {
+// servePeerMux registers an accepted or dialed SESSION_RELAY_PEER session so
+// both sides can open 1-hop cross-relay streams on it, resolves simultaneous
+// dial races deterministically, and serves incoming streams until close.
+func (h *Hub) servePeerMux(mux *session.Mux, rp *pb.RelayPeerInfo, inbound bool) {
+	entry := peerSessionEntry{mux: mux, inbound: inbound}
 	h.rmu.Lock()
-	old := h.peerSessions[rp.Name]
+	existing := h.peerEntries[rp.Name]
+	alreadyRegistered := existing.mux == mux
+	if !alreadyRegistered && !h.shouldReplacePeerSession(existing, entry, rp.Name, rp.PublicKey) {
+		h.rmu.Unlock()
+		h.log.Debug("closing redundant peer session after glare tie-break",
+			"peer_relay", rp.Name, "inbound", inbound)
+		_ = mux.Close()
+		return
+	}
+	old := existing.mux
 	h.peerSessions[rp.Name] = mux
+	h.peerEntries[rp.Name] = entry
+	if rp.Url != "" {
+		h.peerSessionURL[rp.Name] = rp.Url
+	}
+	delete(h.peerFailures, rp.Name)
 	h.rmu.Unlock()
 	if old != nil && old != mux {
-		old.Close()
+		_ = old.Close()
 	}
+	h.backend.TriggerLease()
+
 	defer func() {
+		dropped := false
 		h.rmu.Lock()
 		if h.peerSessions[rp.Name] == mux {
 			delete(h.peerSessions, rp.Name)
+			delete(h.peerEntries, rp.Name)
+			dropped = true
 		}
 		h.rmu.Unlock()
-		mux.Close()
+		_ = mux.Close()
+		if dropped {
+			h.log.Info("relay peer session closed", "peer_relay", rp.Name, "inbound", inbound)
+			h.backend.TriggerLease()
+			h.triggerMeshScan()
+		}
 	}()
-	h.log.Debug("relay peer session ready", "peer_relay", rp.Name)
+	h.log.Info("relay peer session ready", "peer_relay", rp.Name, "inbound", inbound)
 	for {
 		st, err := mux.AcceptStream()
 		if err != nil {
@@ -524,10 +601,25 @@ func (h *Hub) getPeerMux(ctx context.Context, targetRelay, fallbackURL string, f
 	if info == nil {
 		info = &pb.RelayPeerInfo{Name: targetRelay, PublicKey: peerKey, Url: peerURL}
 	}
-	go h.servePeerMux(mux, info)
+	entry := peerSessionEntry{mux: mux, inbound: false}
 	h.rmu.Lock()
+	existing := h.peerEntries[targetRelay]
+	if !h.shouldReplacePeerSession(existing, entry, targetRelay, peerKey) {
+		winner := existing.mux
+		h.rmu.Unlock()
+		_ = mux.Close()
+		return winner, nil
+	}
+	old := existing.mux
 	h.peerSessions[targetRelay] = mux
+	h.peerEntries[targetRelay] = entry
+	h.peerSessionURL[targetRelay] = peerURL
+	delete(h.peerFailures, targetRelay)
 	h.rmu.Unlock()
+	if old != nil && old != mux {
+		_ = old.Close()
+	}
+	go h.servePeerMux(mux, info, false)
 	return mux, nil
 }
 

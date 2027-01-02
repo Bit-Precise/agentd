@@ -19,10 +19,12 @@ CREATE TABLE IF NOT EXISTS component_leases (
     kind text NOT NULL CHECK (kind IN ('relay', 'edge')),
     name text NOT NULL,
     ready boolean NOT NULL DEFAULT false,
+    peer_state jsonb NOT NULL DEFAULT '{}',
     expires_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name)
 );
+ALTER TABLE component_leases ADD COLUMN IF NOT EXISTS peer_state jsonb NOT NULL DEFAULT '{}';
 CREATE TABLE IF NOT EXISTS node_leases (
     node_key bytea PRIMARY KEY,
     workspace text NOT NULL,

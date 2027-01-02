@@ -110,7 +110,7 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 	// 2. Cross-relay 1-hop delivery via SESSION_RELAY_PEER when target is on another relay.
 	if route.TargetRelay != "" && route.TargetRelay != h.name {
 		so.Relay = &pb.RelayInfo{FromName: ns.name, RulesVersion: route.RulesVersion, TraceId: trace, RelayedAt: uint64(time.Now().UnixMilli()), Target: route.Target}
-		retry := h.forwardViaPeer(st, route, &so, trace)
+		retry := h.forwardViaPeer(st, route, &so, trace, true)
 		if !retry {
 			return
 		}
@@ -127,7 +127,7 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 			return
 		}
 		if r2.TargetRelay != "" && r2.TargetRelay != h.name && r2.TargetRelay != route.TargetRelay {
-			_ = h.forwardViaPeer(st, r2, &so, trace)
+			_ = h.forwardViaPeer(st, r2, &so, trace, false)
 			return
 		}
 		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: r2.TargetName + " is offline", RulesVersion: r2.RulesVersion, TraceId: trace})
@@ -137,11 +137,14 @@ func (h *Hub) forward(ns *nodeSession, st *session.Stream) {
 	stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: route.TargetName + " is not connected to any relay", RulesVersion: route.RulesVersion, TraceId: trace})
 }
 
-func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.StreamOpen, trace []byte) (shouldRetry bool) {
+func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.StreamOpen, trace []byte, allowRetry bool) (shouldRetry bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), AckTimeout)
 	pmux, err := h.getPeerMux(ctx, route.TargetRelay, route.TargetRelayUrl, route.TargetRelayKey)
 	cancel()
 	if err != nil {
+		if allowRetry {
+			return true
+		}
 		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "peer relay " + route.TargetRelay + " unreachable: " + err.Error(), RulesVersion: route.RulesVersion, TraceId: trace})
 		return false
 	}
@@ -149,15 +152,22 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 	out, err := pmux.OpenStream(octx)
 	ocancel()
 	if err != nil {
+		if allowRetry {
+			return true
+		}
 		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "cannot open stream on peer relay " + route.TargetRelay, RulesVersion: route.RulesVersion, TraceId: trace})
 		return false
 	}
 	if err := wire.WriteMsg(out, so); err != nil {
 		out.Reset()
+		if allowRetry {
+			return true
+		}
 		stream.Fail(st, pb.Status_TARGET_OFFLINE, "peer relay write failed", trace)
 		return false
 	}
-	// Wait for Ack from peer before splicing if possible, while allowing early data.
+	// Forward early data (e.g. TLS ClientHello required by egress nodes before
+	// Ack) concurrently while waiting for Ack from the peer relay.
 	up := make(chan struct{})
 	go func() {
 		defer close(up)
@@ -177,6 +187,10 @@ func (h *Hub) forwardViaPeer(st *session.Stream, route *pb.StreamRoute, so *pb.S
 	}
 	if ack.Status != pb.Status_OK {
 		out.Reset()
+		if ack.Status == pb.Status_TARGET_OFFLINE {
+			// Target may have migrated relays; drop stale route cache entry immediately.
+			h.backend.Forget(route.Target)
+		}
 		stream.Reject(st, ack)
 		return false
 	}

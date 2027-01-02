@@ -2217,6 +2217,11 @@ components:
         last_error: { type: string, readOnly: true }
         connected_since: { type: string, format: date-time }
         nodes_online: { type: integer }
+        connected_peers:
+          type: array
+          readOnly: true
+          items: { type: string }
+          description: 当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表
     RelayCreate:
       type: object
       required: [name, domain]

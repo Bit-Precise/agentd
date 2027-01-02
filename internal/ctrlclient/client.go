@@ -63,6 +63,7 @@ type Client struct {
 	OnEnrolled   func(*pb.EnrollResponse)
 	OnlineNodes  func() [][]byte
 	IsReady      func() bool
+	PeerStatus   func() (connected []string, failed []*pb.PeerDialFailure)
 
 	mu           sync.RWMutex
 	caPEM        []byte
@@ -394,15 +395,22 @@ func (c *Client) RenewLease(ctx context.Context, fullSync bool, allKeys, newlyOn
 	if c.IsReady != nil {
 		ready = c.IsReady()
 	}
+	var connectedPeers []string
+	var failedPeers []*pb.PeerDialFailure
+	if fullSync && c.PeerStatus != nil {
+		connectedPeers, failedPeers = c.PeerStatus()
+	}
 	_, err = rpc.RenewLease(actx, &pb.LeaseRequest{
-		Kind:         c.cfg.Kind,
-		Name:         c.Name(),
-		TtlSeconds:   uint32(c.cfg.LeaseTTL / time.Second),
-		OnlineNodes:  allKeys,
-		FullSync:     fullSync,
-		NewlyOnline:  newlyOn,
-		NewlyOffline: newlyOff,
-		Ready:        ready,
+		Kind:           c.cfg.Kind,
+		Name:           c.Name(),
+		TtlSeconds:     uint32(c.cfg.LeaseTTL / time.Second),
+		OnlineNodes:    allKeys,
+		FullSync:       fullSync,
+		NewlyOnline:    newlyOn,
+		NewlyOffline:   newlyOff,
+		Ready:          ready,
+		ConnectedPeers: connectedPeers,
+		FailedPeers:    failedPeers,
 	})
 	return err
 }

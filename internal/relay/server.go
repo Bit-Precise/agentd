@@ -321,6 +321,7 @@ func hostOnly(h string) string {
 // Run serves until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	go s.Backend.Run(ctx)
+	go s.Hub.StartPeerMesh(ctx)
 	errc := make(chan error, 3)
 
 	var serveLn net.Listener = s.ln

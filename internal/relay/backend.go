@@ -39,9 +39,11 @@ type Backend struct {
 	OnRelayCert  func(*pb.RelayCert)
 	OnRelayTLS   func(*pb.RelayTLSCertEvent)
 	OnRoster     func(*pb.RosterUpdate)
+	OnPeerDial   func(*pb.PeerDialCommand)
 	OnEnrolled   func(*pb.EnrollResponse)
 	Online       func() [][]byte
 	IsReady      func() bool
+	PeerStatus   func() (connected []string, failed []*pb.PeerDialFailure)
 
 	cache   *answerCache
 	mu      sync.Mutex
@@ -83,6 +85,7 @@ func (b *Backend) Run(ctx context.Context) {
 	b.Client.OnEnrolled = b.OnEnrolled
 	b.Client.OnlineNodes = b.Online
 	b.Client.IsReady = b.IsReady
+	b.Client.PeerStatus = b.PeerStatus
 	b.Client.Run(ctx)
 }
 
@@ -118,6 +121,10 @@ func (b *Backend) handleWatchEvent(ev *pb.WatchEvent) {
 	case *pb.WatchEvent_Roster:
 		if b.OnRoster != nil {
 			b.OnRoster(x.Roster)
+		}
+	case *pb.WatchEvent_PeerDial:
+		if b.OnPeerDial != nil {
+			b.OnPeerDial(x.PeerDial)
 		}
 	}
 }

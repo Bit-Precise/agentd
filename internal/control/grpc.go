@@ -430,6 +430,9 @@ func (g *ControlGRPC) RenewLease(ctx context.Context, req *pb.LeaseRequest) (*pb
 		_ = g.C.st.TouchRelay(ctx, p.Name)
 		_ = g.C.st.SetRelayReady(ctx, p.Name, ready)
 		g.C.ApplyRelayLease(ctx, p.Name, ttl, req.FullSync, req.OnlineNodes, req.NewlyOnline, req.NewlyOffline)
+		if req.FullSync || len(req.ConnectedPeers) > 0 || len(req.FailedPeers) > 0 {
+			g.C.RecordRelayPeerState(ctx, p.Name, req.ConnectedPeers, req.FailedPeers)
+		}
 		if prevReady != ready {
 			go g.C.BroadcastRoster(context.Background())
 			if ready {
@@ -530,8 +533,8 @@ func (g *ControlGRPC) eventAllowedFor(p pqc.Principal, ev *pb.WatchEvent) bool {
 	case *pb.WatchEvent_WorkspaceCerts:
 		// Hard isolation: ONLY system:edges may receive workspace wildcard certs.
 		return p.Group == pqc.GroupEdges
-	case *pb.WatchEvent_Deliver, *pb.WatchEvent_RelayCert, *pb.WatchEvent_RelayTlsCert:
-		// Only system:relays receive node Deliver, RelayCert, and single-domain relay TLS cert.
+	case *pb.WatchEvent_Deliver, *pb.WatchEvent_RelayCert, *pb.WatchEvent_RelayTlsCert, *pb.WatchEvent_PeerDial:
+		// Only system:relays receive node Deliver, RelayCert, single-domain relay TLS cert, and peer reverse-dial commands.
 		return p.Group == pqc.GroupRelays
 	case *pb.WatchEvent_Invalidate, *pb.WatchEvent_Roster:
 		return true

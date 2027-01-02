@@ -4164,6 +4164,14 @@ export const meta: Meta = {
             },
             "nodes_online": {
               "type": "integer"
+            },
+            "connected_peers": {
+              "type": "array",
+              "readOnly": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
             }
           },
           "$name": "Relay"
@@ -4304,6 +4312,14 @@ export const meta: Meta = {
           },
           "nodes_online": {
             "type": "integer"
+          },
+          "connected_peers": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
           },
           "join_token": {
             "type": "string",
@@ -4586,6 +4602,14 @@ export const meta: Meta = {
           },
           "nodes_online": {
             "type": "integer"
+          },
+          "connected_peers": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
           }
         },
         "$name": "Relay"
@@ -4721,6 +4745,14 @@ export const meta: Meta = {
           },
           "nodes_online": {
             "type": "integer"
+          },
+          "connected_peers": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
           }
         },
         "$name": "Relay"
@@ -5955,6 +5987,14 @@ export const meta: Meta = {
           },
           "nodes_online": {
             "type": "integer"
+          },
+          "connected_peers": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立双向 SESSION_RELAY_PEER 保活隧道的对端 relay 名称列表"
           }
         },
         "$name": "Relay"

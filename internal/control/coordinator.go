@@ -54,11 +54,13 @@ type Coordinator struct {
 	relayTTL  time.Duration
 	started   time.Time
 
-	mu          sync.Mutex
-	timers      map[string]*time.Timer
-	issued      map[string]time.Time // node key -> when its membership certs were last issued
-	relayIssued map[string]time.Time // relay name -> when its workspace relay certs were last pushed
-	localWake   func()
+	mu             sync.Mutex
+	timers         map[string]*time.Timer
+	issued         map[string]time.Time // node key -> when its membership certs were last issued
+	relayIssued    map[string]time.Time // relay name -> when its workspace relay certs were last pushed
+	peerReverseAt  map[string]time.Time // "dialer->target" -> last PeerDialCommand dispatch time
+	peerLastWinner map[string]string    // "a|b" -> last dialer that succeeded or was instructed
+	localWake      func()
 }
 
 // New creates a Coordinator.
@@ -73,17 +75,19 @@ func New(o Options) *Coordinator {
 		o.RelayCertTTL = wire.RelayCertTTL
 	}
 	c := &Coordinator{
-		st:          o.Store,
-		key:         o.ServerKey,
-		certs:       o.Certs,
-		log:         o.Logger,
-		bootstrap:   o.RelayBootstrapToken,
-		pushDelay:   o.PushDelay,
-		relayTTL:    o.RelayCertTTL,
-		started:     time.Now(),
-		timers:      map[string]*time.Timer{},
-		issued:      map[string]time.Time{},
-		relayIssued: map[string]time.Time{},
+		st:             o.Store,
+		key:            o.ServerKey,
+		certs:          o.Certs,
+		log:            o.Logger,
+		bootstrap:      o.RelayBootstrapToken,
+		pushDelay:      o.PushDelay,
+		relayTTL:       o.RelayCertTTL,
+		started:        time.Now(),
+		timers:         map[string]*time.Timer{},
+		issued:         map[string]time.Time{},
+		relayIssued:    map[string]time.Time{},
+		peerReverseAt:  map[string]time.Time{},
+		peerLastWinner: map[string]string{},
 	}
 	if c.certs != nil {
 		c.certs.onReady = c.pushCertsForWorkspace

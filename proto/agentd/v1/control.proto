@@ -56,6 +56,12 @@ message ReportAck {
   string message = 2;
 }
 
+message PeerDialFailure {
+  string peer = 1;                         // 正向或反向拨号失败的对端 Relay 名称
+  string error = 2;                        // 简短失败原因
+  uint64 failed_at = 3;                    // Unix 秒
+}
+
 message LeaseRequest {
   ComponentKind kind = 1;
   string name = 2;
@@ -65,6 +71,8 @@ message LeaseRequest {
   repeated bytes newly_online = 6;         // 增量上线节点
   repeated bytes newly_offline = 7;        // 增量下线节点
   bool ready = 8;                          // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
+  repeated string connected_peers = 9;     // 仅 Relay：当前活跃的 SESSION_RELAY_PEER 对端名称列表
+  repeated PeerDialFailure failed_peers = 10; // 仅 Relay：近期拨号失败的对端列表（用于控制面调度反向连接）
 }
 
 message LeaseResponse {
@@ -111,6 +119,14 @@ message RelayTLSCertEvent {
   uint64 expires_at = 4;
 }
 
+message PeerDialCommand {
+  string target_relay = 1;                 // 需要主动反向连接的目标 Relay 名称
+  string target_url = 2;                   // 目标 Relay 的权威 HTTPS 基础 URL（可能带非 443 端口）
+  bytes target_key = 3;                    // 目标 Relay 的 ML-DSA-65 数据面公钥
+  map<string, string> transports = 4;      // 目标 Relay 的传输路径映射
+  string reason = 5;                       // 触发原因（如 reverse_for_unreachable_peer / periodic_reconcile）
+}
+
 message WatchEvent {
   uint64 version = 1;                      // 全局单调递增事件版本号
   oneof event {
@@ -120,6 +136,7 @@ message WatchEvent {
     RelayCert relay_cert = 13;             // 仅 Relay：本 Relay 在某 Workspace 的身份证书
     RelayTLSCertEvent relay_tls_cert = 14; // 仅 Relay：本 Relay 自身单域名公网 TLS 证书
     RosterUpdate roster = 15;              // 在线 Relay / Edge 名册更新
+    PeerDialCommand peer_dial = 16;        // 仅 Relay：控制面指示向目标 Relay 发起反向 SESSION_RELAY_PEER 连接
   }
 }
 

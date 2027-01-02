@@ -378,23 +378,85 @@ func (x *ReportAck) GetMessage() string {
 	return ""
 }
 
-type LeaseRequest struct {
+type PeerDialFailure struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Kind          ComponentKind          `protobuf:"varint,1,opt,name=kind,proto3,enum=agentd.v1.ComponentKind" json:"kind,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	TtlSeconds    uint32                 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`      // 建议租约时长，默认 30s
-	OnlineNodes   [][]byte               `protobuf:"bytes,4,rep,name=online_nodes,json=onlineNodes,proto3" json:"online_nodes,omitempty"`    // 仅 Relay：当前本机在线节点的 ML-DSA-65 公钥全量快照
-	FullSync      bool                   `protobuf:"varint,5,opt,name=full_sync,json=fullSync,proto3" json:"full_sync,omitempty"`            // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
-	NewlyOnline   [][]byte               `protobuf:"bytes,6,rep,name=newly_online,json=newlyOnline,proto3" json:"newly_online,omitempty"`    // 增量上线节点
-	NewlyOffline  [][]byte               `protobuf:"bytes,7,rep,name=newly_offline,json=newlyOffline,proto3" json:"newly_offline,omitempty"` // 增量下线节点
-	Ready         bool                   `protobuf:"varint,8,opt,name=ready,proto3" json:"ready,omitempty"`                                  // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
+	Peer          string                 `protobuf:"bytes,1,opt,name=peer,proto3" json:"peer,omitempty"`                          // 正向或反向拨号失败的对端 Relay 名称
+	Error         string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`                        // 简短失败原因
+	FailedAt      uint64                 `protobuf:"varint,3,opt,name=failed_at,json=failedAt,proto3" json:"failed_at,omitempty"` // Unix 秒
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
+func (x *PeerDialFailure) Reset() {
+	*x = PeerDialFailure{}
+	mi := &file_agentd_v1_control_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerDialFailure) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerDialFailure) ProtoMessage() {}
+
+func (x *PeerDialFailure) ProtoReflect() protoreflect.Message {
+	mi := &file_agentd_v1_control_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerDialFailure.ProtoReflect.Descriptor instead.
+func (*PeerDialFailure) Descriptor() ([]byte, []int) {
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PeerDialFailure) GetPeer() string {
+	if x != nil {
+		return x.Peer
+	}
+	return ""
+}
+
+func (x *PeerDialFailure) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *PeerDialFailure) GetFailedAt() uint64 {
+	if x != nil {
+		return x.FailedAt
+	}
+	return 0
+}
+
+type LeaseRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Kind           ComponentKind          `protobuf:"varint,1,opt,name=kind,proto3,enum=agentd.v1.ComponentKind" json:"kind,omitempty"`
+	Name           string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	TtlSeconds     uint32                 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`            // 建议租约时长，默认 30s
+	OnlineNodes    [][]byte               `protobuf:"bytes,4,rep,name=online_nodes,json=onlineNodes,proto3" json:"online_nodes,omitempty"`          // 仅 Relay：当前本机在线节点的 ML-DSA-65 公钥全量快照
+	FullSync       bool                   `protobuf:"varint,5,opt,name=full_sync,json=fullSync,proto3" json:"full_sync,omitempty"`                  // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
+	NewlyOnline    [][]byte               `protobuf:"bytes,6,rep,name=newly_online,json=newlyOnline,proto3" json:"newly_online,omitempty"`          // 增量上线节点
+	NewlyOffline   [][]byte               `protobuf:"bytes,7,rep,name=newly_offline,json=newlyOffline,proto3" json:"newly_offline,omitempty"`       // 增量下线节点
+	Ready          bool                   `protobuf:"varint,8,opt,name=ready,proto3" json:"ready,omitempty"`                                        // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
+	ConnectedPeers []string               `protobuf:"bytes,9,rep,name=connected_peers,json=connectedPeers,proto3" json:"connected_peers,omitempty"` // 仅 Relay：当前活跃的 SESSION_RELAY_PEER 对端名称列表
+	FailedPeers    []*PeerDialFailure     `protobuf:"bytes,10,rep,name=failed_peers,json=failedPeers,proto3" json:"failed_peers,omitempty"`         // 仅 Relay：近期拨号失败的对端列表（用于控制面调度反向连接）
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
 func (x *LeaseRequest) Reset() {
 	*x = LeaseRequest{}
-	mi := &file_agentd_v1_control_proto_msgTypes[4]
+	mi := &file_agentd_v1_control_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -406,7 +468,7 @@ func (x *LeaseRequest) String() string {
 func (*LeaseRequest) ProtoMessage() {}
 
 func (x *LeaseRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[4]
+	mi := &file_agentd_v1_control_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -419,7 +481,7 @@ func (x *LeaseRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseRequest.ProtoReflect.Descriptor instead.
 func (*LeaseRequest) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{4}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *LeaseRequest) GetKind() ComponentKind {
@@ -478,6 +540,20 @@ func (x *LeaseRequest) GetReady() bool {
 	return false
 }
 
+func (x *LeaseRequest) GetConnectedPeers() []string {
+	if x != nil {
+		return x.ConnectedPeers
+	}
+	return nil
+}
+
+func (x *LeaseRequest) GetFailedPeers() []*PeerDialFailure {
+	if x != nil {
+		return x.FailedPeers
+	}
+	return nil
+}
+
 type LeaseResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ServerTime        uint64                 `protobuf:"varint,1,opt,name=server_time,json=serverTime,proto3" json:"server_time,omitempty"`
@@ -488,7 +564,7 @@ type LeaseResponse struct {
 
 func (x *LeaseResponse) Reset() {
 	*x = LeaseResponse{}
-	mi := &file_agentd_v1_control_proto_msgTypes[5]
+	mi := &file_agentd_v1_control_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -500,7 +576,7 @@ func (x *LeaseResponse) String() string {
 func (*LeaseResponse) ProtoMessage() {}
 
 func (x *LeaseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[5]
+	mi := &file_agentd_v1_control_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -513,7 +589,7 @@ func (x *LeaseResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LeaseResponse.ProtoReflect.Descriptor instead.
 func (*LeaseResponse) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{5}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *LeaseResponse) GetServerTime() uint64 {
@@ -541,7 +617,7 @@ type WatchRequest struct {
 
 func (x *WatchRequest) Reset() {
 	*x = WatchRequest{}
-	mi := &file_agentd_v1_control_proto_msgTypes[6]
+	mi := &file_agentd_v1_control_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -553,7 +629,7 @@ func (x *WatchRequest) String() string {
 func (*WatchRequest) ProtoMessage() {}
 
 func (x *WatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[6]
+	mi := &file_agentd_v1_control_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -566,7 +642,7 @@ func (x *WatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchRequest.ProtoReflect.Descriptor instead.
 func (*WatchRequest) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{6}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *WatchRequest) GetKind() ComponentKind {
@@ -605,7 +681,7 @@ type RelayPeerInfo struct {
 
 func (x *RelayPeerInfo) Reset() {
 	*x = RelayPeerInfo{}
-	mi := &file_agentd_v1_control_proto_msgTypes[7]
+	mi := &file_agentd_v1_control_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -617,7 +693,7 @@ func (x *RelayPeerInfo) String() string {
 func (*RelayPeerInfo) ProtoMessage() {}
 
 func (x *RelayPeerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[7]
+	mi := &file_agentd_v1_control_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -630,7 +706,7 @@ func (x *RelayPeerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayPeerInfo.ProtoReflect.Descriptor instead.
 func (*RelayPeerInfo) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{7}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *RelayPeerInfo) GetName() string {
@@ -694,7 +770,7 @@ type EdgePeerInfo struct {
 
 func (x *EdgePeerInfo) Reset() {
 	*x = EdgePeerInfo{}
-	mi := &file_agentd_v1_control_proto_msgTypes[8]
+	mi := &file_agentd_v1_control_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -706,7 +782,7 @@ func (x *EdgePeerInfo) String() string {
 func (*EdgePeerInfo) ProtoMessage() {}
 
 func (x *EdgePeerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[8]
+	mi := &file_agentd_v1_control_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -719,7 +795,7 @@ func (x *EdgePeerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgePeerInfo.ProtoReflect.Descriptor instead.
 func (*EdgePeerInfo) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{8}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *EdgePeerInfo) GetName() string {
@@ -760,7 +836,7 @@ type RosterUpdate struct {
 
 func (x *RosterUpdate) Reset() {
 	*x = RosterUpdate{}
-	mi := &file_agentd_v1_control_proto_msgTypes[9]
+	mi := &file_agentd_v1_control_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -772,7 +848,7 @@ func (x *RosterUpdate) String() string {
 func (*RosterUpdate) ProtoMessage() {}
 
 func (x *RosterUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[9]
+	mi := &file_agentd_v1_control_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -785,7 +861,7 @@ func (x *RosterUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RosterUpdate.ProtoReflect.Descriptor instead.
 func (*RosterUpdate) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{9}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RosterUpdate) GetRelays() []*RelayPeerInfo {
@@ -814,7 +890,7 @@ type RelayTLSCertEvent struct {
 
 func (x *RelayTLSCertEvent) Reset() {
 	*x = RelayTLSCertEvent{}
-	mi := &file_agentd_v1_control_proto_msgTypes[10]
+	mi := &file_agentd_v1_control_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -826,7 +902,7 @@ func (x *RelayTLSCertEvent) String() string {
 func (*RelayTLSCertEvent) ProtoMessage() {}
 
 func (x *RelayTLSCertEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[10]
+	mi := &file_agentd_v1_control_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -839,7 +915,7 @@ func (x *RelayTLSCertEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayTLSCertEvent.ProtoReflect.Descriptor instead.
 func (*RelayTLSCertEvent) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{10}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RelayTLSCertEvent) GetHost() string {
@@ -870,6 +946,82 @@ func (x *RelayTLSCertEvent) GetExpiresAt() uint64 {
 	return 0
 }
 
+type PeerDialCommand struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TargetRelay   string                 `protobuf:"bytes,1,opt,name=target_relay,json=targetRelay,proto3" json:"target_relay,omitempty"`                                                      // 需要主动反向连接的目标 Relay 名称
+	TargetUrl     string                 `protobuf:"bytes,2,opt,name=target_url,json=targetUrl,proto3" json:"target_url,omitempty"`                                                            // 目标 Relay 的权威 HTTPS 基础 URL（可能带非 443 端口）
+	TargetKey     []byte                 `protobuf:"bytes,3,opt,name=target_key,json=targetKey,proto3" json:"target_key,omitempty"`                                                            // 目标 Relay 的 ML-DSA-65 数据面公钥
+	Transports    map[string]string      `protobuf:"bytes,4,rep,name=transports,proto3" json:"transports,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // 目标 Relay 的传输路径映射
+	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`                                                                                   // 触发原因（如 reverse_for_unreachable_peer / periodic_reconcile）
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerDialCommand) Reset() {
+	*x = PeerDialCommand{}
+	mi := &file_agentd_v1_control_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerDialCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerDialCommand) ProtoMessage() {}
+
+func (x *PeerDialCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_agentd_v1_control_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerDialCommand.ProtoReflect.Descriptor instead.
+func (*PeerDialCommand) Descriptor() ([]byte, []int) {
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PeerDialCommand) GetTargetRelay() string {
+	if x != nil {
+		return x.TargetRelay
+	}
+	return ""
+}
+
+func (x *PeerDialCommand) GetTargetUrl() string {
+	if x != nil {
+		return x.TargetUrl
+	}
+	return ""
+}
+
+func (x *PeerDialCommand) GetTargetKey() []byte {
+	if x != nil {
+		return x.TargetKey
+	}
+	return nil
+}
+
+func (x *PeerDialCommand) GetTransports() map[string]string {
+	if x != nil {
+		return x.Transports
+	}
+	return nil
+}
+
+func (x *PeerDialCommand) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type WatchEvent struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Version uint64                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"` // 全局单调递增事件版本号
@@ -881,6 +1033,7 @@ type WatchEvent struct {
 	//	*WatchEvent_RelayCert
 	//	*WatchEvent_RelayTlsCert
 	//	*WatchEvent_Roster
+	//	*WatchEvent_PeerDial
 	Event         isWatchEvent_Event `protobuf_oneof:"event"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -888,7 +1041,7 @@ type WatchEvent struct {
 
 func (x *WatchEvent) Reset() {
 	*x = WatchEvent{}
-	mi := &file_agentd_v1_control_proto_msgTypes[11]
+	mi := &file_agentd_v1_control_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -900,7 +1053,7 @@ func (x *WatchEvent) String() string {
 func (*WatchEvent) ProtoMessage() {}
 
 func (x *WatchEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_agentd_v1_control_proto_msgTypes[11]
+	mi := &file_agentd_v1_control_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -913,7 +1066,7 @@ func (x *WatchEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEvent.ProtoReflect.Descriptor instead.
 func (*WatchEvent) Descriptor() ([]byte, []int) {
-	return file_agentd_v1_control_proto_rawDescGZIP(), []int{11}
+	return file_agentd_v1_control_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WatchEvent) GetVersion() uint64 {
@@ -984,6 +1137,15 @@ func (x *WatchEvent) GetRoster() *RosterUpdate {
 	return nil
 }
 
+func (x *WatchEvent) GetPeerDial() *PeerDialCommand {
+	if x != nil {
+		if x, ok := x.Event.(*WatchEvent_PeerDial); ok {
+			return x.PeerDial
+		}
+	}
+	return nil
+}
+
 type isWatchEvent_Event interface {
 	isWatchEvent_Event()
 }
@@ -1012,6 +1174,10 @@ type WatchEvent_Roster struct {
 	Roster *RosterUpdate `protobuf:"bytes,15,opt,name=roster,proto3,oneof"` // 在线 Relay / Edge 名册更新
 }
 
+type WatchEvent_PeerDial struct {
+	PeerDial *PeerDialCommand `protobuf:"bytes,16,opt,name=peer_dial,json=peerDial,proto3,oneof"` // 仅 Relay：控制面指示向目标 Relay 发起反向 SESSION_RELAY_PEER 连接
+}
+
 func (*WatchEvent_Invalidate) isWatchEvent_Event() {}
 
 func (*WatchEvent_Deliver) isWatchEvent_Event() {}
@@ -1023,6 +1189,8 @@ func (*WatchEvent_RelayCert) isWatchEvent_Event() {}
 func (*WatchEvent_RelayTlsCert) isWatchEvent_Event() {}
 
 func (*WatchEvent_Roster) isWatchEvent_Event() {}
+
+func (*WatchEvent_PeerDial) isWatchEvent_Event() {}
 
 var File_agentd_v1_control_proto protoreflect.FileDescriptor
 
@@ -1053,7 +1221,11 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\trelay_url\x18\t \x01(\tR\brelayUrl\"P\n" +
 	"\tReportAck\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\x8f\x02\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"X\n" +
+	"\x0fPeerDialFailure\x12\x12\n" +
+	"\x04peer\x18\x01 \x01(\tR\x04peer\x12\x14\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\x12\x1b\n" +
+	"\tfailed_at\x18\x03 \x01(\x04R\bfailedAt\"\xf7\x02\n" +
 	"\fLeaseRequest\x12,\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x18.agentd.v1.ComponentKindR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
@@ -1063,7 +1235,10 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\tfull_sync\x18\x05 \x01(\bR\bfullSync\x12!\n" +
 	"\fnewly_online\x18\x06 \x03(\fR\vnewlyOnline\x12#\n" +
 	"\rnewly_offline\x18\a \x03(\fR\fnewlyOffline\x12\x14\n" +
-	"\x05ready\x18\b \x01(\bR\x05ready\"`\n" +
+	"\x05ready\x18\b \x01(\bR\x05ready\x12'\n" +
+	"\x0fconnected_peers\x18\t \x03(\tR\x0econnectedPeers\x12=\n" +
+	"\ffailed_peers\x18\n" +
+	" \x03(\v2\x1a.agentd.v1.PeerDialFailureR\vfailedPeers\"`\n" +
 	"\rLeaseResponse\x12\x1f\n" +
 	"\vserver_time\x18\x01 \x01(\x04R\n" +
 	"serverTime\x12.\n" +
@@ -1100,7 +1275,20 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\x0ecert_chain_pem\x18\x02 \x01(\fR\fcertChainPem\x12\x17\n" +
 	"\akey_pem\x18\x03 \x01(\fR\x06keyPem\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\x04R\texpiresAt\"\x93\x03\n" +
+	"expires_at\x18\x04 \x01(\x04R\texpiresAt\"\x95\x02\n" +
+	"\x0fPeerDialCommand\x12!\n" +
+	"\ftarget_relay\x18\x01 \x01(\tR\vtargetRelay\x12\x1d\n" +
+	"\n" +
+	"target_url\x18\x02 \x01(\tR\ttargetUrl\x12\x1d\n" +
+	"\n" +
+	"target_key\x18\x03 \x01(\fR\ttargetKey\x12J\n" +
+	"\n" +
+	"transports\x18\x04 \x03(\v2*.agentd.v1.PeerDialCommand.TransportsEntryR\n" +
+	"transports\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x1a=\n" +
+	"\x0fTransportsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xce\x03\n" +
 	"\n" +
 	"WatchEvent\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12<\n" +
@@ -1113,7 +1301,8 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"relay_cert\x18\r \x01(\v2\x14.agentd.v1.RelayCertH\x00R\trelayCert\x12D\n" +
 	"\x0erelay_tls_cert\x18\x0e \x01(\v2\x1c.agentd.v1.RelayTLSCertEventH\x00R\frelayTlsCert\x121\n" +
-	"\x06roster\x18\x0f \x01(\v2\x17.agentd.v1.RosterUpdateH\x00R\x06rosterB\a\n" +
+	"\x06roster\x18\x0f \x01(\v2\x17.agentd.v1.RosterUpdateH\x00R\x06roster\x129\n" +
+	"\tpeer_dial\x18\x10 \x01(\v2\x1a.agentd.v1.PeerDialCommandH\x00R\bpeerDialB\a\n" +
 	"\x05event*S\n" +
 	"\rComponentKind\x12\x19\n" +
 	"\x15COMPONENT_UNSPECIFIED\x10\x00\x12\x13\n" +
@@ -1140,63 +1329,69 @@ func file_agentd_v1_control_proto_rawDescGZIP() []byte {
 }
 
 var file_agentd_v1_control_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_agentd_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_agentd_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_agentd_v1_control_proto_goTypes = []any{
 	(ComponentKind)(0),        // 0: agentd.v1.ComponentKind
 	(*EnrollRequest)(nil),     // 1: agentd.v1.EnrollRequest
 	(*EdgeRegistration)(nil),  // 2: agentd.v1.EdgeRegistration
 	(*EnrollResponse)(nil),    // 3: agentd.v1.EnrollResponse
 	(*ReportAck)(nil),         // 4: agentd.v1.ReportAck
-	(*LeaseRequest)(nil),      // 5: agentd.v1.LeaseRequest
-	(*LeaseResponse)(nil),     // 6: agentd.v1.LeaseResponse
-	(*WatchRequest)(nil),      // 7: agentd.v1.WatchRequest
-	(*RelayPeerInfo)(nil),     // 8: agentd.v1.RelayPeerInfo
-	(*EdgePeerInfo)(nil),      // 9: agentd.v1.EdgePeerInfo
-	(*RosterUpdate)(nil),      // 10: agentd.v1.RosterUpdate
-	(*RelayTLSCertEvent)(nil), // 11: agentd.v1.RelayTLSCertEvent
-	(*WatchEvent)(nil),        // 12: agentd.v1.WatchEvent
-	nil,                       // 13: agentd.v1.RelayPeerInfo.TransportsEntry
-	(*RelayRegistration)(nil), // 14: agentd.v1.RelayRegistration
-	(Status)(0),               // 15: agentd.v1.Status
-	(*RelayInvalidate)(nil),   // 16: agentd.v1.RelayInvalidate
-	(*Deliver)(nil),           // 17: agentd.v1.Deliver
-	(*WorkspaceCerts)(nil),    // 18: agentd.v1.WorkspaceCerts
-	(*RelayCert)(nil),         // 19: agentd.v1.RelayCert
-	(*RelayLookup)(nil),       // 20: agentd.v1.RelayLookup
-	(*NodeMessage)(nil),       // 21: agentd.v1.NodeMessage
-	(*RelayAnswer)(nil),       // 22: agentd.v1.RelayAnswer
+	(*PeerDialFailure)(nil),   // 5: agentd.v1.PeerDialFailure
+	(*LeaseRequest)(nil),      // 6: agentd.v1.LeaseRequest
+	(*LeaseResponse)(nil),     // 7: agentd.v1.LeaseResponse
+	(*WatchRequest)(nil),      // 8: agentd.v1.WatchRequest
+	(*RelayPeerInfo)(nil),     // 9: agentd.v1.RelayPeerInfo
+	(*EdgePeerInfo)(nil),      // 10: agentd.v1.EdgePeerInfo
+	(*RosterUpdate)(nil),      // 11: agentd.v1.RosterUpdate
+	(*RelayTLSCertEvent)(nil), // 12: agentd.v1.RelayTLSCertEvent
+	(*PeerDialCommand)(nil),   // 13: agentd.v1.PeerDialCommand
+	(*WatchEvent)(nil),        // 14: agentd.v1.WatchEvent
+	nil,                       // 15: agentd.v1.RelayPeerInfo.TransportsEntry
+	nil,                       // 16: agentd.v1.PeerDialCommand.TransportsEntry
+	(*RelayRegistration)(nil), // 17: agentd.v1.RelayRegistration
+	(Status)(0),               // 18: agentd.v1.Status
+	(*RelayInvalidate)(nil),   // 19: agentd.v1.RelayInvalidate
+	(*Deliver)(nil),           // 20: agentd.v1.Deliver
+	(*WorkspaceCerts)(nil),    // 21: agentd.v1.WorkspaceCerts
+	(*RelayCert)(nil),         // 22: agentd.v1.RelayCert
+	(*RelayLookup)(nil),       // 23: agentd.v1.RelayLookup
+	(*NodeMessage)(nil),       // 24: agentd.v1.NodeMessage
+	(*RelayAnswer)(nil),       // 25: agentd.v1.RelayAnswer
 }
 var file_agentd_v1_control_proto_depIdxs = []int32{
 	0,  // 0: agentd.v1.EnrollRequest.kind:type_name -> agentd.v1.ComponentKind
-	14, // 1: agentd.v1.EnrollRequest.relay:type_name -> agentd.v1.RelayRegistration
+	17, // 1: agentd.v1.EnrollRequest.relay:type_name -> agentd.v1.RelayRegistration
 	2,  // 2: agentd.v1.EnrollRequest.edge:type_name -> agentd.v1.EdgeRegistration
-	15, // 3: agentd.v1.ReportAck.status:type_name -> agentd.v1.Status
+	18, // 3: agentd.v1.ReportAck.status:type_name -> agentd.v1.Status
 	0,  // 4: agentd.v1.LeaseRequest.kind:type_name -> agentd.v1.ComponentKind
-	0,  // 5: agentd.v1.WatchRequest.kind:type_name -> agentd.v1.ComponentKind
-	13, // 6: agentd.v1.RelayPeerInfo.transports:type_name -> agentd.v1.RelayPeerInfo.TransportsEntry
-	8,  // 7: agentd.v1.RosterUpdate.relays:type_name -> agentd.v1.RelayPeerInfo
-	9,  // 8: agentd.v1.RosterUpdate.edges:type_name -> agentd.v1.EdgePeerInfo
-	16, // 9: agentd.v1.WatchEvent.invalidate:type_name -> agentd.v1.RelayInvalidate
-	17, // 10: agentd.v1.WatchEvent.deliver:type_name -> agentd.v1.Deliver
-	18, // 11: agentd.v1.WatchEvent.workspace_certs:type_name -> agentd.v1.WorkspaceCerts
-	19, // 12: agentd.v1.WatchEvent.relay_cert:type_name -> agentd.v1.RelayCert
-	11, // 13: agentd.v1.WatchEvent.relay_tls_cert:type_name -> agentd.v1.RelayTLSCertEvent
-	10, // 14: agentd.v1.WatchEvent.roster:type_name -> agentd.v1.RosterUpdate
-	1,  // 15: agentd.v1.ControlService.Enroll:input_type -> agentd.v1.EnrollRequest
-	20, // 16: agentd.v1.ControlService.Lookup:input_type -> agentd.v1.RelayLookup
-	21, // 17: agentd.v1.ControlService.ReportNodeMessage:input_type -> agentd.v1.NodeMessage
-	5,  // 18: agentd.v1.ControlService.RenewLease:input_type -> agentd.v1.LeaseRequest
-	7,  // 19: agentd.v1.ControlService.Watch:input_type -> agentd.v1.WatchRequest
-	3,  // 20: agentd.v1.ControlService.Enroll:output_type -> agentd.v1.EnrollResponse
-	22, // 21: agentd.v1.ControlService.Lookup:output_type -> agentd.v1.RelayAnswer
-	4,  // 22: agentd.v1.ControlService.ReportNodeMessage:output_type -> agentd.v1.ReportAck
-	6,  // 23: agentd.v1.ControlService.RenewLease:output_type -> agentd.v1.LeaseResponse
-	12, // 24: agentd.v1.ControlService.Watch:output_type -> agentd.v1.WatchEvent
-	20, // [20:25] is the sub-list for method output_type
-	15, // [15:20] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	5,  // 5: agentd.v1.LeaseRequest.failed_peers:type_name -> agentd.v1.PeerDialFailure
+	0,  // 6: agentd.v1.WatchRequest.kind:type_name -> agentd.v1.ComponentKind
+	15, // 7: agentd.v1.RelayPeerInfo.transports:type_name -> agentd.v1.RelayPeerInfo.TransportsEntry
+	9,  // 8: agentd.v1.RosterUpdate.relays:type_name -> agentd.v1.RelayPeerInfo
+	10, // 9: agentd.v1.RosterUpdate.edges:type_name -> agentd.v1.EdgePeerInfo
+	16, // 10: agentd.v1.PeerDialCommand.transports:type_name -> agentd.v1.PeerDialCommand.TransportsEntry
+	19, // 11: agentd.v1.WatchEvent.invalidate:type_name -> agentd.v1.RelayInvalidate
+	20, // 12: agentd.v1.WatchEvent.deliver:type_name -> agentd.v1.Deliver
+	21, // 13: agentd.v1.WatchEvent.workspace_certs:type_name -> agentd.v1.WorkspaceCerts
+	22, // 14: agentd.v1.WatchEvent.relay_cert:type_name -> agentd.v1.RelayCert
+	12, // 15: agentd.v1.WatchEvent.relay_tls_cert:type_name -> agentd.v1.RelayTLSCertEvent
+	11, // 16: agentd.v1.WatchEvent.roster:type_name -> agentd.v1.RosterUpdate
+	13, // 17: agentd.v1.WatchEvent.peer_dial:type_name -> agentd.v1.PeerDialCommand
+	1,  // 18: agentd.v1.ControlService.Enroll:input_type -> agentd.v1.EnrollRequest
+	23, // 19: agentd.v1.ControlService.Lookup:input_type -> agentd.v1.RelayLookup
+	24, // 20: agentd.v1.ControlService.ReportNodeMessage:input_type -> agentd.v1.NodeMessage
+	6,  // 21: agentd.v1.ControlService.RenewLease:input_type -> agentd.v1.LeaseRequest
+	8,  // 22: agentd.v1.ControlService.Watch:input_type -> agentd.v1.WatchRequest
+	3,  // 23: agentd.v1.ControlService.Enroll:output_type -> agentd.v1.EnrollResponse
+	25, // 24: agentd.v1.ControlService.Lookup:output_type -> agentd.v1.RelayAnswer
+	4,  // 25: agentd.v1.ControlService.ReportNodeMessage:output_type -> agentd.v1.ReportAck
+	7,  // 26: agentd.v1.ControlService.RenewLease:output_type -> agentd.v1.LeaseResponse
+	14, // 27: agentd.v1.ControlService.Watch:output_type -> agentd.v1.WatchEvent
+	23, // [23:28] is the sub-list for method output_type
+	18, // [18:23] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_agentd_v1_control_proto_init() }
@@ -1205,13 +1400,14 @@ func file_agentd_v1_control_proto_init() {
 		return
 	}
 	file_agentd_v1_wire_proto_init()
-	file_agentd_v1_control_proto_msgTypes[11].OneofWrappers = []any{
+	file_agentd_v1_control_proto_msgTypes[13].OneofWrappers = []any{
 		(*WatchEvent_Invalidate)(nil),
 		(*WatchEvent_Deliver)(nil),
 		(*WatchEvent_WorkspaceCerts)(nil),
 		(*WatchEvent_RelayCert)(nil),
 		(*WatchEvent_RelayTlsCert)(nil),
 		(*WatchEvent_Roster)(nil),
+		(*WatchEvent_PeerDial)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1219,7 +1415,7 @@ func file_agentd_v1_control_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_agentd_v1_control_proto_rawDesc), len(file_agentd_v1_control_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   13,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
