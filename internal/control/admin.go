@@ -102,8 +102,7 @@ func writeJSONError(w http.ResponseWriter, status int, code, message string) {
 func requireToken(token string, oidc *OIDCAuth, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		allowed := oidc == nil || !oidc.Enabled()
-		allowed = allowed && token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
+		allowed := token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1
 		if !allowed && oidc != nil {
 			if s, ok := oidc.Session(r); ok && s.InstanceAdmin {
 				allowed = true
