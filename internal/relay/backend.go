@@ -39,7 +39,9 @@ type Backend struct {
 	OnRelayCert  func(*pb.RelayCert)
 	OnRelayTLS   func(*pb.RelayTLSCertEvent)
 	OnRoster     func(*pb.RosterUpdate)
+	OnEnrolled   func(*pb.EnrollResponse)
 	Online       func() [][]byte
+	IsReady      func() bool
 
 	cache   *answerCache
 	mu      sync.Mutex
@@ -78,8 +80,17 @@ func (b *Backend) Connected() bool {
 func (b *Backend) Run(ctx context.Context) {
 	b.init()
 	b.Client.OnWatchEvent = b.handleWatchEvent
+	b.Client.OnEnrolled = b.OnEnrolled
 	b.Client.OnlineNodes = b.Online
+	b.Client.IsReady = b.IsReady
 	b.Client.Run(ctx)
+}
+
+// TriggerLease requests an immediate RenewLease heartbeat (e.g. after TLS cert arrival).
+func (b *Backend) TriggerLease() {
+	if b.Client != nil {
+		b.Client.TriggerLease()
+	}
 }
 
 func (b *Backend) handleWatchEvent(ev *pb.WatchEvent) {

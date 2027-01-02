@@ -95,6 +95,42 @@ func (a *Admin) CreateJob(ctx context.Context, req adminapi.CreateJobRequestObje
 	b := req.Body
 	force := b.Force != nil && *b.Force
 	switch b.Kind {
+	case adminapi.ProviderVerifyDns:
+		if b.ProviderId == nil || strings.TrimSpace(*b.ProviderId) == "" {
+			return adminapi.CreateJob400JSONResponse{BadRequestJSONResponse: badRequest("provider_id is required")}, nil
+		}
+		v, ok := a.ListDNSProviderByID(ctx, strings.TrimSpace(*b.ProviderId))
+		if !ok || v.Id == nil {
+			return adminapi.CreateJob400JSONResponse{BadRequestJSONResponse: badRequest("unknown dns provider")}, nil
+		}
+		j, err := enqueue(store.EnqueueJobRequest{
+			Kind:      JobKindVerifyDNSProvider,
+			DedupeKey: "verify-dns:" + *v.Id,
+			Payload:   verifyDNSProviderJobPayload{ProviderID: *v.Id},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return adminapi.CreateJob202JSONResponse(apiAsyncJob(j)), nil
+
+	case adminapi.ProviderVerifyIssuer:
+		if b.IssuerId == nil || strings.TrimSpace(*b.IssuerId) == "" {
+			return adminapi.CreateJob400JSONResponse{BadRequestJSONResponse: badRequest("issuer_id is required")}, nil
+		}
+		v, ok := a.ListCertificateIssuerByID(ctx, strings.TrimSpace(*b.IssuerId))
+		if !ok || v.Id == nil {
+			return adminapi.CreateJob400JSONResponse{BadRequestJSONResponse: badRequest("unknown certificate issuer")}, nil
+		}
+		j, err := enqueue(store.EnqueueJobRequest{
+			Kind:      JobKindVerifyCertIssuer,
+			DedupeKey: "verify-issuer:" + *v.Id,
+			Payload:   verifyCertIssuerJobPayload{IssuerID: *v.Id},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return adminapi.CreateJob202JSONResponse(apiAsyncJob(j)), nil
+
 	case adminapi.CertIssueWorkspace:
 		if b.Workspace == nil || strings.TrimSpace(*b.Workspace) == "" {
 			return adminapi.CreateJob400JSONResponse{BadRequestJSONResponse: badRequest("workspace is required")}, nil

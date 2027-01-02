@@ -115,6 +115,9 @@ func (c *Config) SetDefaults() {
 			c.Control.BootstrapTokenEnv = "AGENTRELAY_BOOTSTRAP_TOKEN"
 		}
 	}
+	if c.TLS.Mode == "" {
+		c.TLS.Mode = "control"
+	}
 	if c.Cache.TTL == 0 {
 		c.Cache.TTL = 60 * time.Second
 	}
@@ -131,14 +134,18 @@ func (c *Config) Validate() error {
 	if c.APIVersion != "agentd/v1" || c.Kind != "AgentrelayConfiguration" {
 		return fmt.Errorf("expected apiVersion agentd/v1 and kind AgentrelayConfiguration, got %q %q", c.APIVersion, c.Kind)
 	}
-	if !identity.ValidLabel(c.Name) {
+	// Name and Domain may be omitted when enrolling with a bound join token
+	// (agentserver returns authoritative relay_name, relay_domain, relay_url).
+	if c.Name != "" && !identity.ValidLabel(c.Name) {
 		return fmt.Errorf("invalid relay name %q", c.Name)
 	}
-	if !identity.ValidDomain(c.Domain) {
+	if c.Domain != "" && !identity.ValidDomain(c.Domain) {
 		return fmt.Errorf("invalid domain %q", c.Domain)
 	}
-	if u, err := url.Parse(c.URL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("url must be an https URL, got %q", c.URL)
+	if c.URL != "" {
+		if u, err := url.Parse(c.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("url must be an https URL, got %q", c.URL)
+		}
 	}
 	if strings.TrimSpace(c.Control.GRPCAddr) == "" {
 		return errors.New("control.grpc_addr is required")

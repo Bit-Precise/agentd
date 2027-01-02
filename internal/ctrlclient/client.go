@@ -60,7 +60,9 @@ type Client struct {
 	log *slog.Logger
 
 	OnWatchEvent func(*pb.WatchEvent)
+	OnEnrolled   func(*pb.EnrollResponse)
 	OnlineNodes  func() [][]byte
+	IsReady      func() bool
 
 	mu           sync.RWMutex
 	caPEM        []byte
@@ -74,6 +76,7 @@ type Client struct {
 	ready        bool
 	readyCh      chan struct{}
 	lastVersion  uint64
+	leaseWake    chan struct{}
 }
 
 // New creates a ControlService client.
@@ -88,11 +91,29 @@ func New(cfg Config) *Client {
 		cfg.LeaseTTL = 30 * time.Second
 	}
 	return &Client{
-		cfg:     cfg,
-		log:     cfg.Logger,
-		caPEM:   append([]byte(nil), cfg.CAPEM...),
-		readyCh: make(chan struct{}),
+		cfg:       cfg,
+		log:       cfg.Logger,
+		caPEM:     append([]byte(nil), cfg.CAPEM...),
+		readyCh:   make(chan struct{}),
+		leaseWake: make(chan struct{}, 1),
 	}
+}
+
+// TriggerLease requests an immediate RenewLease heartbeat (e.g. as soon as the
+// relay receives its TLS certificate and transitions to ready=true).
+func (c *Client) TriggerLease() {
+	select {
+	case c.leaseWake <- struct{}{}:
+	default:
+	}
+}
+
+// Name returns the component's authoritative name (updated after Enroll if
+// initially omitted by a standalone relay enrolling with a bound token).
+func (c *Client) Name() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg.Name
 }
 
 func (c *Client) kindString() string {
@@ -196,16 +217,20 @@ func (c *Client) enroll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, keyPEM, csrDER, err := pqc.CreateWorkloadCSR(c.kindString(), c.cfg.Name)
-	if err != nil {
-		return fmt.Errorf("create ML-DSA-65 CSR: %w", err)
-	}
-
-	// Prefer existing authenticated conn for rotation; fall back to bootstrap.
 	c.mu.RLock()
+	currentName := c.cfg.Name
 	existingRPC := c.rpc
 	existingBearer := c.bearerToken
 	c.mu.RUnlock()
+
+	csrName := currentName
+	if csrName == "" {
+		csrName = "pending"
+	}
+	_, keyPEM, csrDER, err := pqc.CreateWorkloadCSR(c.kindString(), csrName)
+	if err != nil {
+		return fmt.Errorf("create ML-DSA-65 CSR: %w", err)
+	}
 
 	var tmpConn *grpc.ClientConn
 	rpcClient := existingRPC
@@ -227,7 +252,7 @@ func (c *Client) enroll(ctx context.Context) error {
 
 	req := &pb.EnrollRequest{
 		Kind:          c.cfg.Kind,
-		Name:          c.cfg.Name,
+		Name:          currentName,
 		CsrDer:        csrDER,
 		DataPublicKey: identity.Public(c.cfg.DataKey),
 		Relay:         c.cfg.RelayReg,
@@ -272,6 +297,9 @@ func (c *Client) enroll(ctx context.Context) error {
 
 	c.mu.Lock()
 	oldConn := c.conn
+	if resp.RelayName != "" {
+		c.cfg.Name = resp.RelayName
+	}
 	c.caPEM = caPEM
 	c.workloadCert = workloadCert
 	c.conn = newConn
@@ -291,6 +319,9 @@ func (c *Client) enroll(ctx context.Context) error {
 	c.mu.Unlock()
 	if oldConn != nil {
 		_ = oldConn.Close()
+	}
+	if c.OnEnrolled != nil {
+		c.OnEnrolled(resp)
 	}
 	c.log.Info("control plane enrolled", "spiffe_id", resp.SpiffeId, "auth_mode", c.cfg.AuthMode)
 	return nil
@@ -359,14 +390,19 @@ func (c *Client) RenewLease(ctx context.Context, fullSync bool, allKeys, newlyOn
 	if err != nil {
 		return err
 	}
+	ready := true
+	if c.IsReady != nil {
+		ready = c.IsReady()
+	}
 	_, err = rpc.RenewLease(actx, &pb.LeaseRequest{
 		Kind:         c.cfg.Kind,
-		Name:         c.cfg.Name,
+		Name:         c.Name(),
 		TtlSeconds:   uint32(c.cfg.LeaseTTL / time.Second),
 		OnlineNodes:  allKeys,
 		FullSync:     fullSync,
 		NewlyOnline:  newlyOn,
 		NewlyOffline: newlyOff,
+		Ready:        ready,
 	})
 	return err
 }
@@ -432,7 +468,7 @@ func (c *Client) watchOnce(ctx context.Context) error {
 	c.mu.RUnlock()
 	stream, err := rpc.Watch(actx, &pb.WatchRequest{
 		Kind:         c.cfg.Kind,
-		Name:         c.cfg.Name,
+		Name:         c.Name(),
 		SinceVersion: since,
 	})
 	if err != nil {
@@ -480,6 +516,9 @@ func (c *Client) leaseAndRotateLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.leaseWake:
+			sendFull()
+			continue
 		case <-t.C:
 		}
 		sendFull()

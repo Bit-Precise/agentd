@@ -1,4 +1,5 @@
-# A production-shaped configuration used by CI to render and validate the chart.
+# A production-shaped control plane configuration used by CI to render and validate the chart.
+# Standalone relays are deployed separately via deploy/helm/agentrelay.
 domain: agentsrv.example.com
 agentserver:
   dnsProviders:
@@ -22,15 +23,6 @@ agentserver:
     enabled: true
     className: nginx
     host: console.agentsrv.example.com
-relays:
-  - name: relay-hk
-    domain: relay-hk.agentsrv.example.com
-    tls: { mode: acme, email: ops@example.com }
-    stun: { enabled: true }
-  - name: relay-sg
-    domain: relay-sg.agentsrv.example.com
-    tls: { mode: file, secretName: relay-sg-tls }
-    service: { type: NodePort, port: 8443 }
 postgresql:
   enabled: false
 externalDatabase:

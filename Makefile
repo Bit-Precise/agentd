@@ -48,9 +48,11 @@ dist: ## cross-compile all binaries into dist/
 docker: ## build the four images
 	for t in agentserver agentrelay agentedge agentd; do docker build --target $$t --build-arg VERSION=$(VERSION) -t agentd/$$t:$(VERSION) . || exit 1; done
 
-helm-lint: ## lint and render the chart
+helm-lint: ## lint and render the charts
 	helm lint deploy/helm/agentd
-	helm template test deploy/helm/agentd > /dev/null
+	helm template test deploy/helm/agentd | $(GO) run ./tools/checkconfig
+	helm lint deploy/helm/agentrelay
+	helm template test-relay deploy/helm/agentrelay | $(GO) run ./tools/checkconfig
 
 dev-db: ## run a local PostgreSQL on :55432 (data in .dev/pg)
 	$(GO) run ./tools/devpg -port 55432 -data .dev/pg

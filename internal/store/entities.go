@@ -453,19 +453,23 @@ var ReservedNames = map[string]bool{"www": true, "agentserver": true, "group": t
 type Relay struct {
 	Name       string
 	PublicKey  []byte
+	Domain     string
 	URL        string
+	Status     string
+	Ready      bool
+	LastError  string
 	Transports map[string]string
 	STUN       string
 	CreatedAt  time.Time
 	LastSeen   *time.Time
 }
 
-const relayCols = `name, public_key, url, transports, stun, created_at, last_seen`
+const relayCols = `name, public_key, domain, url, status, ready, last_error, transports, stun, created_at, last_seen`
 
 func scanRelay(row pgx.Row) (Relay, error) {
 	var r Relay
 	var tr []byte
-	err := row.Scan(&r.Name, &r.PublicKey, &r.URL, &tr, &r.STUN, &r.CreatedAt, &r.LastSeen)
+	err := row.Scan(&r.Name, &r.PublicKey, &r.Domain, &r.URL, &r.Status, &r.Ready, &r.LastError, &tr, &r.STUN, &r.CreatedAt, &r.LastSeen)
 	if err != nil {
 		return r, notFound(err)
 	}
@@ -473,23 +477,83 @@ func scanRelay(row pgx.Row) (Relay, error) {
 	return r, nil
 }
 
-// CreateRelay registers a relay.
+// CreateRelay registers a relay. PublicKey may be nil while status is registering
+// (waiting for agentrelay to enroll with its bound one-time token).
 func (s *Store) CreateRelay(ctx context.Context, r Relay) error {
 	tr, _ := json.Marshal(r.Transports)
 	if r.Transports == nil {
 		tr = []byte("{}")
 	}
-	_, err := s.pool.Exec(ctx, `INSERT INTO relays(name, public_key, url, transports, stun) VALUES ($1,$2,$3,$4,$5)`, r.Name, r.PublicKey, r.URL, tr, r.STUN)
+	st := r.Status
+	if st == "" {
+		if len(r.PublicKey) > 0 {
+			st = "cert_pending"
+		} else {
+			st = "registering"
+		}
+	}
+	var pub any
+	if len(r.PublicKey) > 0 {
+		pub = r.PublicKey
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO relays(name, public_key, domain, url, status, ready, last_error, transports, stun) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		r.Name, pub, r.Domain, r.URL, st, r.Ready, r.LastError, tr, r.STUN)
 	if isUnique(err) {
 		return fmt.Errorf("%w: relay name or key already registered", ErrConflict)
 	}
 	return err
 }
 
+// BindRelayKey binds an enrolling agentrelay's ML-DSA-65 public key (and
+// advertised transports/stun) onto a pre-created relay record. If the relay
+// already has a public key, it must match.
+func (s *Store) BindRelayKey(ctx context.Context, name string, pubKey []byte, transports map[string]string, stun string) (Relay, error) {
+	tr, _ := json.Marshal(transports)
+	if len(transports) == 0 {
+		tr = nil
+	}
+	row := s.pool.QueryRow(ctx, `UPDATE relays
+		SET public_key = COALESCE(public_key, $2),
+		    status = CASE WHEN status = 'registering' THEN 'cert_pending' ELSE status END,
+		    transports = CASE WHEN $3::jsonb IS NOT NULL THEN $3::jsonb ELSE transports END,
+		    stun = CASE WHEN $4 <> '' THEN $4 ELSE stun END,
+		    last_seen = now()
+		WHERE name = $1 AND (public_key IS NULL OR public_key = $2)
+		RETURNING `+relayCols, name, pubKey, tr, stun)
+	r, err := scanRelay(row)
+	if err != nil {
+		if isUnique(err) {
+			return Relay{}, fmt.Errorf("%w: relay key already bound to another relay", ErrConflict)
+		}
+		if errors.Is(err, ErrNotFound) {
+			if existing, gerr := s.GetRelay(ctx, name); gerr == nil && len(existing.PublicKey) > 0 {
+				return Relay{}, fmt.Errorf("%w: relay %q is bound to a different public key", ErrConflict, name)
+			}
+		}
+		return Relay{}, err
+	}
+	return r, nil
+}
+
+// SetRelayReady updates a relay's readiness state from its RenewLease heartbeat.
+func (s *Store) SetRelayReady(ctx context.Context, name string, ready bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE relays
+		SET ready = $2,
+		    status = CASE
+		        WHEN status IN ('draining', 'disabled', 'deleted') THEN status
+		        WHEN $2 THEN 'active'
+		        WHEN public_key IS NULL THEN 'registering'
+		        ELSE 'cert_pending'
+		    END,
+		    last_seen = now()
+		WHERE name = $1`, name, ready)
+	return err
+}
+
 // UpsertRelayByKey registers or updates the relay owning key (self-registration).
 func (s *Store) UpsertRelayByKey(ctx context.Context, r Relay) error {
 	tr, _ := json.Marshal(r.Transports)
-	tag, err := s.pool.Exec(ctx, `UPDATE relays SET url=$2, transports=$3, stun=$4 WHERE public_key=$1`, r.PublicKey, r.URL, tr, r.STUN)
+	tag, err := s.pool.Exec(ctx, `UPDATE relays SET domain=CASE WHEN $2<>'' THEN $2 ELSE domain END, url=$3, transports=$4, stun=$5 WHERE public_key=$1`, r.PublicKey, r.Domain, r.URL, tr, r.STUN)
 	if err != nil {
 		return err
 	}
@@ -565,23 +629,27 @@ func (s *Store) TouchRelay(ctx context.Context, name string) error {
 	return err
 }
 
-// RelayToken is a one-time relay registration token.
+// RelayToken is a one-time relay registration token bound to a specific relay.
 type RelayToken struct {
 	ID        string
+	RelayName string
 	Hash      []byte
 	ExpiresAt time.Time
 	CreatedAt time.Time
 }
 
-// CreateRelayToken stores a token hash.
+// CreateRelayToken stores a token hash bound to t.RelayName.
 func (s *Store) CreateRelayToken(ctx context.Context, t RelayToken) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO relay_tokens(id, token_hash, expires_at) VALUES ($1,$2,$3)`, t.ID, t.Hash, t.ExpiresAt)
+	_, err := s.pool.Exec(ctx, `INSERT INTO relay_tokens(id, relay_name, token_hash, expires_at) VALUES ($1,$2,$3,$4)`, t.ID, t.RelayName, t.Hash, t.ExpiresAt)
+	if isFK(err) {
+		return ErrNotFound
+	}
 	return err
 }
 
 // ListRelayTokens lists unused relay tokens.
 func (s *Store) ListRelayTokens(ctx context.Context) ([]RelayToken, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, expires_at, created_at FROM relay_tokens WHERE used_at IS NULL ORDER BY created_at`)
+	rows, err := s.pool.Query(ctx, `SELECT id, relay_name, expires_at, created_at FROM relay_tokens WHERE used_at IS NULL ORDER BY created_at`)
 	if err != nil {
 		return nil, err
 	}
@@ -589,7 +657,7 @@ func (s *Store) ListRelayTokens(ctx context.Context) ([]RelayToken, error) {
 	var out []RelayToken
 	for rows.Next() {
 		var t RelayToken
-		if err := rows.Scan(&t.ID, &t.ExpiresAt, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.RelayName, &t.ExpiresAt, &t.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -606,16 +674,20 @@ func (s *Store) DeleteRelayToken(ctx context.Context, id string) error {
 	return err
 }
 
-// ConsumeRelayToken marks a valid unused token as used.
-func (s *Store) ConsumeRelayToken(ctx context.Context, hash []byte) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE relay_tokens SET used_at=now() WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now()`, hash)
+// ConsumeRelayToken atomically consumes a valid unused token and returns the
+// bound relay name.
+func (s *Store) ConsumeRelayToken(ctx context.Context, hash []byte) (string, error) {
+	var relayName string
+	err := s.pool.QueryRow(ctx, `UPDATE relay_tokens SET used_at=now()
+		WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now()
+		RETURNING relay_name`, hash).Scan(&relayName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", wire.Errorf(pb.Status_TOKEN_INVALID, "relay registration token invalid, used or expired")
+	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	if tag.RowsAffected() == 0 {
-		return wire.Errorf(pb.Status_TOKEN_INVALID, "relay registration token invalid, used or expired")
-	}
-	return nil
+	return relayName, nil
 }
 
 // ---------------------------------------------------------------- workspaces

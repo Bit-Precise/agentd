@@ -27,6 +27,7 @@ type Edge struct {
 type ComponentLease struct {
 	Kind      string // "relay" | "edge"
 	Name      string
+	Ready     bool
 	ExpiresAt time.Time
 	UpdatedAt time.Time
 }
@@ -112,20 +113,24 @@ func (s *Store) DeleteEdge(ctx context.Context, name string) error {
 }
 
 // RenewComponentLease refreshes a relay or edge lease in PostgreSQL.
-func (s *Store) RenewComponentLease(ctx context.Context, kind, name string, ttl time.Duration) error {
+func (s *Store) RenewComponentLease(ctx context.Context, kind, name string, ttl time.Duration, ready ...bool) error {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
+	isReady := false
+	if len(ready) > 0 {
+		isReady = ready[0]
+	}
 	exp := time.Now().Add(ttl)
-	_, err := s.pool.Exec(ctx, `INSERT INTO component_leases(kind, name, expires_at, updated_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (kind, name) DO UPDATE SET expires_at=EXCLUDED.expires_at, updated_at=now()`, kind, name, exp)
+	_, err := s.pool.Exec(ctx, `INSERT INTO component_leases(kind, name, ready, expires_at, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (kind, name) DO UPDATE SET ready=EXCLUDED.ready, expires_at=EXCLUDED.expires_at, updated_at=now()`, kind, name, isReady, exp)
 	return err
 }
 
 // ActiveComponentLeases returns all unexpired leases of the given kind ("relay" or "edge").
 func (s *Store) ActiveComponentLeases(ctx context.Context, kind string) (map[string]ComponentLease, error) {
-	rows, err := s.pool.Query(ctx, `SELECT kind, name, expires_at, updated_at FROM component_leases WHERE kind=$1 AND expires_at > now()`, kind)
+	rows, err := s.pool.Query(ctx, `SELECT kind, name, ready, expires_at, updated_at FROM component_leases WHERE kind=$1 AND expires_at > now()`, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +138,7 @@ func (s *Store) ActiveComponentLeases(ctx context.Context, kind string) (map[str
 	out := map[string]ComponentLease{}
 	for rows.Next() {
 		var l ComponentLease
-		if err := rows.Scan(&l.Kind, &l.Name, &l.ExpiresAt, &l.UpdatedAt); err != nil {
+		if err := rows.Scan(&l.Kind, &l.Name, &l.Ready, &l.ExpiresAt, &l.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out[l.Name] = l

@@ -291,7 +291,10 @@ func (c *Coordinator) BuildRoster(ctx context.Context) (*pb.RosterUpdate, error)
 
 	out := &pb.RosterUpdate{}
 	for _, r := range relays {
-		_, online := relayLeases[r.Name]
+		if len(r.PublicKey) == 0 {
+			continue
+		}
+		lease, online := relayLeases[r.Name]
 		out.Relays = append(out.Relays, &pb.RelayPeerInfo{
 			Name:       r.Name,
 			PublicKey:  r.PublicKey,
@@ -299,6 +302,7 @@ func (c *Coordinator) BuildRoster(ctx context.Context) (*pb.RosterUpdate, error)
 			Transports: r.Transports,
 			Stun:       r.STUN,
 			Online:     online,
+			Ready:      online && lease.Ready,
 		})
 	}
 	for _, e := range edges {
@@ -500,6 +504,9 @@ func (c *Coordinator) memberships(ctx context.Context, ws store.Workspace, n sto
 
 // relayCert issues the workspace's certificate for a relay.
 func (c *Coordinator) relayCert(ws store.Workspace, r store.Relay) (*pb.RelayCert, error) {
+	if len(r.PublicKey) == 0 {
+		return nil, errors.New("relay has not bound a public key yet")
+	}
 	now := time.Now()
 	urls := map[string]string{}
 	base := strings.TrimSuffix(r.URL, "/")
@@ -602,7 +609,15 @@ func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n st
 	}
 	w.Memberships = c.memberships(ctx, ws, n, groups)
 	if relays, err := c.st.ListRelays(ctx); err == nil {
+		relayLeases, _ := c.st.ActiveComponentLeases(ctx, "relay")
 		for _, relay := range relays {
+			if len(relay.PublicKey) == 0 {
+				continue
+			}
+			lease, online := relayLeases[relay.Name]
+			if !online || !lease.Ready {
+				continue
+			}
 			if rc, err := c.relayCert(ws, relay); err == nil {
 				w.Relays = append(w.Relays, rc)
 			}
@@ -779,6 +794,17 @@ func (c *Coordinator) RelayConnected(name string) (bool, time.Time) {
 		return false, time.Time{}
 	}
 	return true, l.UpdatedAt
+}
+
+// RelayReady reports whether a relay holds an active lease AND has self-checked
+// ready (holding a valid public TLS certificate for its bound domain).
+func (c *Coordinator) RelayReady(name string) bool {
+	rl, err := c.st.ActiveComponentLeases(context.Background(), "relay")
+	if err != nil {
+		return false
+	}
+	l, ok := rl[name]
+	return ok && l.Ready
 }
 
 // EdgeConnected reports whether an edge has an active lease in PostgreSQL.

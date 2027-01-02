@@ -42,6 +42,9 @@ message EnrollResponse {
   uint64 cert_expires_at = 4;              // Unix 秒
   string bearer_token = 5;                 // 短期 ML-DSA-65 签名 Bearer Token（按需签发）
   uint64 bearer_expires_at = 6;            // Unix 秒
+  string relay_name = 7;                   // 仅 Relay：控制面分配/绑定的权威 relay 名称
+  string relay_domain = 8;                 // 仅 Relay：控制面绑定的精确单域名
+  string relay_url = 9;                    // 仅 Relay：控制面绑定的对外 HTTPS URL
 }
 
 // ---------------------------------------------------------------------------
@@ -61,6 +64,7 @@ message LeaseRequest {
   bool full_sync = 5;                      // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
   repeated bytes newly_online = 6;         // 增量上线节点
   repeated bytes newly_offline = 7;        // 增量下线节点
+  bool ready = 8;                          // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
 }
 
 message LeaseResponse {
@@ -85,6 +89,7 @@ message RelayPeerInfo {
   map<string, string> transports = 4;
   string stun = 5;
   bool online = 6;
+  bool ready = 7;
 }
 
 message EdgePeerInfo {

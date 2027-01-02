@@ -1,0 +1,7 @@
+apiVersion: v2
+name: agentrelay
+description: Standalone pure-hub data plane relay (agentrelay) joining an agentserver with a bound join token and control-plane pushed TLS certificates
+type: application
+version: 0.1.0
+appVersion: "edge"
+keywords: [agentd, agentrelay, relay, zero-trust, mcp]

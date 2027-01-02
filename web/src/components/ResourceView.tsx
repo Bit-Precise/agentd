@@ -167,7 +167,16 @@ export function ResourceView({
     typeof (result.value as Record<string, unknown>).join_token === "string"
       ? String((result.value as Record<string, unknown>).join_token)
       : "";
-  const joinCmd = joinToken ? `agentd join --server ${location.origin} ${joinToken}` : "";
+  const isRelayJoinToken = r.key === "relays" && joinToken !== "";
+  const relayTokenPlain =
+    result?.value &&
+    typeof result.value === "object" &&
+    !Array.isArray(result.value) &&
+    typeof (result.value as Record<string, unknown>).token === "string"
+      ? String((result.value as Record<string, unknown>).token)
+      : "";
+  const joinCmd = !isRelayJoinToken && joinToken ? `agentd join --server ${location.origin} ${joinToken}` : "";
+  const relaySecretToken = isRelayJoinToken ? joinToken : relayTokenPlain;
 
   return (
     <section className="mx-auto flex w-full max-w-7xl flex-col gap-6">
@@ -337,6 +346,25 @@ export function ResourceView({
               <DialogTitle>{result.title}</DialogTitle>
               <DialogDescription>Shown once where it contains a secret. Copy it now.</DialogDescription>
             </DialogHeader>
+            {relaySecretToken && (
+              <div className="grid gap-1.5 rounded-lg border bg-muted/40 p-3">
+                <p className="text-xs font-medium text-muted-foreground">
+                  Bound relay join token (pass to standalone agentrelay via deploy/helm/agentrelay --set joinToken=…)
+                </p>
+                <div className="flex items-start gap-2">
+                  <code className="min-w-0 flex-1 break-all font-mono text-xs">{relaySecretToken}</code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="Copy relay join token"
+                    onClick={() => copy(relaySecretToken, "Relay join token copied")}
+                  >
+                    <Copy />
+                  </Button>
+                </div>
+              </div>
+            )}
             {joinCmd && (
               <div className="grid gap-1.5 rounded-lg border bg-muted/40 p-3">
                 <p className="text-xs font-medium text-muted-foreground">

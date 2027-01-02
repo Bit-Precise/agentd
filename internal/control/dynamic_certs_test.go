@@ -15,7 +15,6 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"agentd/internal/adminapi"
-	"agentd/internal/identity"
 	"agentd/internal/pgtest"
 	"agentd/internal/store"
 )
@@ -78,7 +77,17 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 		t.Fatal(err)
 	}
 
-	// 1. Create DNS provider through the admin API.
+	// Clean bootstrap must NOT fabricate a fake active domain.
+	initDoms, err := cl.ListInstanceDomainsWithResponse(ctx)
+	if err != nil || initDoms.JSON200 == nil || len(*initDoms.JSON200) != 0 {
+		t.Fatalf("expected 0 preset domains on clean bootstrap, got %v %s", err, initDoms.Body)
+	}
+	// Pre-registering a relay before any ready domain exists must fail with 409 DOMAIN_NOT_READY.
+	if preR, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-1", Domain: "relay-1.agent.ucas.cs.ac.cn"}); err != nil || preR.StatusCode() != http.StatusConflict || preR.JSON409 == nil || preR.JSON409.Error.Code != "DOMAIN_NOT_READY" {
+		t.Fatalf("register relay before domain ready: %v %d %s", err, preR.StatusCode(), preR.Body)
+	}
+
+	// 1. Create DNS provider through the admin API (starts pending, verified async by provider.verify.dns).
 	dpResp, err := cl.CreateDNSProviderWithResponse(ctx, adminapi.DNSProviderWrite{
 		Name:  "dnspod-cs",
 		Kind:  adminapi.DNSProviderWriteKindDnspod,
@@ -96,7 +105,7 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	}
 	dpID := *dpResp.JSON200.Id
 
-	// 2. Create Certificate Issuer (GTS with EAB) through the admin API.
+	// 2. Create Certificate Issuer (GTS with EAB) through the admin API (verified async by provider.verify.issuer).
 	kid := "gts-kid-1"
 	hmacStr := base64.RawURLEncoding.EncodeToString(eabKey)
 	email := openapi_types.Email("ops@cs.ac.cn")
@@ -128,6 +137,25 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	if err != nil || domResp.JSON201 == nil || domResp.JSON201.Id == nil {
 		t.Fatalf("create instance domain: %v %s", err, domResp.Body)
 	}
+	domID := *domResp.JSON201.Id
+
+	// Wait for the 3-tier Domain readiness FSM: DNSProvider -> ready, CertificateIssuer -> ready, InstanceDomain -> ready.
+	waitDomainReady := func() {
+		t.Helper()
+		dl := time.Now().Add(10 * time.Second)
+		for time.Now().Before(dl) {
+			d, derr := cl.GetInstanceDomainWithResponse(ctx, domID)
+			if derr == nil && d.JSON200 != nil && d.JSON200.Status != nil && *d.JSON200.Status == adminapi.DomainStatusReady {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		d, _ := cl.GetInstanceDomainWithResponse(ctx, domID)
+		p, _ := cl.GetDNSProviderWithResponse(ctx, dpID)
+		c, _ := cl.GetCertificateIssuerWithResponse(ctx, ciID)
+		t.Fatalf("timed out waiting for domain ready: dom=%s dp=%s ci=%s", d.Body, p.Body, c.Body)
+	}
+	waitDomainReady()
 
 	// Verify secrets are sealed at rest in PostgreSQL (no plaintext secret values).
 	rawSettings, err := st.GetInstanceSettings(ctx)
@@ -141,7 +169,7 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 		t.Fatalf("EAB secrets stored in plaintext: %s", rawSettings.CertificateIssuersJSON)
 	}
 
-	// Updating the DNS provider without resending credentials must preserve them.
+	// Updating the DNS provider without resending credentials must preserve them and re-verify to ready.
 	updResp, err := cl.UpdateDNSProviderWithResponse(ctx, dpID, adminapi.DNSProviderWrite{
 		Name:  "dnspod-cs",
 		Kind:  adminapi.DNSProviderWriteKindDnspod,
@@ -150,6 +178,7 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	if err != nil || updResp.JSON200 == nil {
 		t.Fatalf("update dns provider without creds: %v %s", err, updResp.Body)
 	}
+	waitDomainReady()
 
 	// Deleting a provider or issuer referenced by a domain must fail with 409.
 	if delDP, err := cl.DeleteDNSProviderWithResponse(ctx, dpID); err != nil || delDP.StatusCode() != http.StatusConflict {
@@ -246,15 +275,13 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 		t.Fatalf("list dns providers leaked secret: %s", b)
 	}
 
-	// 7. Registering a relay under cs.ac.cn must automatically issue a public
-	//    TLS certificate for the relay's own hostname through the same ACME
-	//    DNS-01 + GTS EAB issuer and expose it via /certificates.
-	relayKey, _ := identity.GenerateKey()
+	// 7. Pre-registering a relay under the ready domain returns a bound join_token
+	//    and immediately enqueues public TLS certificate issuance through the same
+	//    ACME DNS-01 + GTS EAB issuer and exposes it via /certificates.
 	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{
-		Name:      "relay-1",
-		PublicKey: identity.EncodeKey(identity.Public(relayKey)),
-		Url:       "https://relay-1.agent.ucas.cs.ac.cn",
-	}); err != nil || r.JSON201 == nil {
+		Name:   "relay-1",
+		Domain: "relay-1.agent.ucas.cs.ac.cn",
+	}); err != nil || r.JSON201 == nil || r.JSON201.JoinToken == "" {
 		t.Fatalf("register relay: %v %s", err, r.Body)
 	}
 	deadline = time.Now().Add(10 * time.Second)
@@ -335,5 +362,96 @@ func TestDynamicDNSProviderValidation(t *testing.T) {
 		Directory: "http://acme.test/directory",
 	}); err != nil || r.StatusCode() != http.StatusBadRequest {
 		t.Fatalf("http directory: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+}
+
+func TestDomainReadinessFSMRejectsUnreadyRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	t.Setenv("AGENTSERVER_ADMIN_TOKEN", testAdminToken)
+
+	cfg, err := ParseServerConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentserverConfiguration
+domain: agentsrv.test
+listen: 127.0.0.1:0
+admin_listen: 127.0.0.1:0
+tls: { mode: selfsigned, names: ["127.0.0.1"] }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, pgtest.NewDB(t), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	srv, err := NewServer(ctx, cfg, ServerOptions{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Inject a failing DNS provider (zone lookup error) to verify failed propagation.
+	srv.Certs.dynamic.dnsFactory = func(kind adminapi.DNSProviderKind, creds map[string]string) (DNSClient, error) {
+		return &memDNS{zone: "other-zone.test"}, nil
+	}
+	done := make(chan struct{})
+	go func() { srv.Run(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	cl, err := adminapi.NewClientWithResponses("http://"+srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+testAdminToken)
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Domain with neither provider nor issuer stays pending and rejects relay creation.
+	domUnbound, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.InstanceDomainWrite{
+		Domain:  "unbound.example.test",
+		Default: false,
+	})
+	if err != nil || domUnbound.JSON201 == nil || domUnbound.JSON201.Status == nil || *domUnbound.JSON201.Status != adminapi.DomainStatusPending {
+		t.Fatalf("unbound domain should be pending, got: %v %s", err, domUnbound.Body)
+	}
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "r-unbound", Domain: "r-unbound.unbound.example.test"}); err != nil || r.StatusCode() != http.StatusConflict || r.JSON409 == nil || r.JSON409.Error.Code != "DOMAIN_NOT_READY" {
+		t.Fatalf("relay on pending domain should fail with 409 DOMAIN_NOT_READY: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+
+	// 2. DNS provider whose zone fails verification marks provider=failed and bound domain=failed.
+	dpResp, err := cl.CreateDNSProviderWithResponse(ctx, adminapi.DNSProviderWrite{
+		Name:        "bad-dns",
+		Kind:        adminapi.DNSProviderWriteKindCloudflare,
+		Zones:       []string{"fail.test"},
+		Credentials: &map[string]string{"api_token": "tok"},
+	})
+	if err != nil || dpResp.JSON200 == nil || dpResp.JSON200.Id == nil {
+		t.Fatalf("create bad dns provider: %v %s", err, dpResp.Body)
+	}
+	dpID := *dpResp.JSON200.Id
+	domFail, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.InstanceDomainWrite{
+		Domain:        "fail.test",
+		Default:       false,
+		DnsProviderId: &dpID,
+	})
+	if err != nil || domFail.JSON201 == nil || domFail.JSON201.Id == nil {
+		t.Fatalf("create fail domain: %v %s", err, domFail.Body)
+	}
+	domFailID := *domFail.JSON201.Id
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		got, err := cl.GetInstanceDomainWithResponse(ctx, domFailID)
+		if err == nil && got.JSON200 != nil && got.JSON200.Status != nil && *got.JSON200.Status == adminapi.DomainStatusFailed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for domain status=failed: %s", got.Body)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "r-fail", Domain: "r-fail.fail.test"}); err != nil || r.StatusCode() != http.StatusConflict || r.JSON409 == nil || r.JSON409.Error.Code != "DOMAIN_NOT_READY" {
+		t.Fatalf("relay on failed domain should fail with 409 DOMAIN_NOT_READY: %v %d %s", err, r.StatusCode(), r.Body)
 	}
 }

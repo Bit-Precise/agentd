@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strings"
 	"time"
 
@@ -103,11 +102,44 @@ func apiStatement(r store.PolicyRecord) adminapi.PolicyStatement {
 
 func (a *Admin) apiRelay(ctx context.Context, r store.Relay) adminapi.Relay {
 	connected, since := a.C.RelayConnected(r.Name)
-	status := adminapi.RelayStatus("active")
-	if !connected {
-		status = adminapi.RelayStatus("failed")
+	leaseReady := a.C.RelayReady(r.Name)
+	domain := r.Domain
+	if domain == "" {
+		domain = RelayHost(r.URL)
 	}
-	out := adminapi.Relay{Id: idFor("relay", r.Name), Name: r.Name, PublicKey: wireKey(r.PublicKey), Url: r.URL, Connected: connected, Status: status}
+	var status adminapi.RelayStatus
+	ready := false
+	switch {
+	case len(r.PublicKey) == 0:
+		status = adminapi.RelayStatusRegistering
+	case !connected:
+		if r.Status == "registering" || r.Status == "cert_pending" {
+			status = adminapi.RelayStatus(r.Status)
+		} else {
+			status = adminapi.RelayStatusFailed
+		}
+	case !leaseReady:
+		status = adminapi.RelayStatusCertPending
+	default:
+		status = adminapi.RelayStatusActive
+		ready = true
+	}
+	out := adminapi.Relay{
+		Id:        idFor("relay", r.Name),
+		Name:      r.Name,
+		Domain:    domain,
+		Url:       r.URL,
+		Connected: connected,
+		Ready:     ready,
+		Status:    status,
+	}
+	if len(r.PublicKey) > 0 {
+		pk := wireKey(r.PublicKey)
+		out.PublicKey = &pk
+	}
+	if r.LastError != "" {
+		out.LastError = &r.LastError
+	}
 	if len(r.Transports) > 0 {
 		tr := r.Transports
 		out.Transports = &tr
@@ -143,20 +175,48 @@ func (a *Admin) RegisterRelay(ctx context.Context, req adminapi.RegisterRelayReq
 	if b == nil || !identity.ValidLabel(b.Name) {
 		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("relay name must be an RFC 1123 label")}, nil
 	}
-	key, err := identity.DecodeKey(b.PublicKey)
-	if err != nil {
-		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
+	domain := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(b.Domain), "."))
+	if !identity.ValidDomain(domain) {
+		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("domain must be a valid hostname")}, nil
 	}
-	u, err := url.Parse(b.Url)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("url must be https")}, nil
+	ttl, err := parseTTL(b.Ttl, 24*time.Hour)
+	if err != nil || ttl <= 0 {
+		return adminapi.RegisterRelay400JSONResponse{BadRequestJSONResponse: badRequest("invalid ttl duration")}, nil
 	}
-	r := store.Relay{Name: b.Name, PublicKey: key, URL: b.Url, Transports: DefaultTransports}
-	if b.Transports != nil {
-		r.Transports = *b.Transports
+	// Hard gate: target relay domain MUST match a ready InstanceDomain (both DNS provider & certificate issuer ready).
+	if a.C.certs != nil {
+		if err := a.C.certs.ValidateDomainReady(ctx, domain); err != nil {
+			return adminapi.RegisterRelay409JSONResponse(apiErr("DOMAIN_NOT_READY", err.Error())), nil
+		}
 	}
+	// Ensure no other relay already uses this domain.
+	if existing, err := a.C.st.ListRelays(ctx); err == nil {
+		for _, er := range existing {
+			erDom := er.Domain
+			if erDom == "" {
+				erDom = RelayHost(er.URL)
+			}
+			if strings.EqualFold(erDom, domain) {
+				return adminapi.RegisterRelay409JSONResponse(apiErr("NAME_TAKEN", "domain is already assigned to relay "+er.Name)), nil
+			}
+		}
+	}
+	tr := DefaultTransports
+	if b.Transports != nil && len(*b.Transports) > 0 {
+		tr = *b.Transports
+	}
+	stun := ""
 	if b.Stun != nil {
-		r.STUN = *b.Stun
+		stun = *b.Stun
+	}
+	r := store.Relay{
+		Name:       b.Name,
+		Domain:     domain,
+		URL:        "https://" + domain,
+		Transports: tr,
+		STUN:       stun,
+		Status:     "registering",
+		Ready:      false,
 	}
 	if err := a.C.st.CreateRelay(ctx, r); err != nil {
 		code, c := classify(err)
@@ -168,11 +228,39 @@ func (a *Admin) RegisterRelay(ctx context.Context, req adminapi.RegisterRelayReq
 		}
 		return nil, err
 	}
+	plain := randomToken()
+	exp := time.Now().Add(ttl)
+	tok := store.RelayToken{
+		ID:        uuid.NewString(),
+		RelayName: b.Name,
+		Hash:      store.HashToken(plain),
+		ExpiresAt: exp,
+	}
+	if err := a.C.st.CreateRelayToken(ctx, tok); err != nil {
+		return nil, err
+	}
 	r, _ = a.C.st.GetRelay(ctx, b.Name)
 	if a.C.certs != nil {
 		a.C.certs.EnsureRelay(context.Background(), r, false)
 	}
-	return adminapi.RegisterRelay201JSONResponse(a.apiRelay(ctx, r)), nil
+	view := a.apiRelay(ctx, r)
+	return adminapi.RegisterRelay201JSONResponse{
+		Id:             view.Id,
+		Name:           view.Name,
+		Domain:         view.Domain,
+		PublicKey:      view.PublicKey,
+		Url:            view.Url,
+		Transports:     view.Transports,
+		Stun:           view.Stun,
+		Connected:      view.Connected,
+		Ready:          view.Ready,
+		Status:         view.Status,
+		LastError:      view.LastError,
+		ConnectedSince: view.ConnectedSince,
+		NodesOnline:    view.NodesOnline,
+		JoinToken:      plain,
+		TokenExpiresAt: exp,
+	}, nil
 }
 func (a *Admin) resolveRelay(ctx context.Context, id string) (store.Relay, error) {
 	if r, err := a.C.st.GetRelay(ctx, id); err == nil {
@@ -237,11 +325,22 @@ func (a *Admin) ListRelayTokens(ctx context.Context, _ adminapi.ListRelayTokensR
 	}
 	out := adminapi.ListRelayTokens200JSONResponse{}
 	for _, t := range ts {
-		out = append(out, adminapi.RelayToken{Id: idFor("relay-token", t.ID), ExpiresAt: t.ExpiresAt, CreatedAt: t.CreatedAt, Status: adminapi.RelayTokenStatus("active")})
+		out = append(out, adminapi.RelayToken{
+			Id:        idFor("relay-token", t.ID),
+			RelayId:   ptr(idFor("relay", t.RelayName)),
+			RelayName: t.RelayName,
+			ExpiresAt: t.ExpiresAt,
+			CreatedAt: t.CreatedAt,
+			Status:    adminapi.RelayTokenStatus("active"),
+		})
 	}
 	return out, nil
 }
 func (a *Admin) CreateRelayToken(ctx context.Context, req adminapi.CreateRelayTokenRequestObject) (adminapi.CreateRelayTokenResponseObject, error) {
+	r, err := a.resolveRelay(ctx, req.RelayId)
+	if err != nil {
+		return adminapi.CreateRelayToken404JSONResponse{NotFoundJSONResponse: notFoundErr("relay")}, nil
+	}
 	var p *string
 	if req.Body != nil {
 		p = req.Body.Ttl
@@ -251,11 +350,20 @@ func (a *Admin) CreateRelayToken(ctx context.Context, req adminapi.CreateRelayTo
 		return nil, err
 	}
 	plain := randomToken()
-	t := store.RelayToken{ID: uuid.NewString(), Hash: store.HashToken(plain), ExpiresAt: time.Now().Add(ttl)}
+	now := time.Now()
+	t := store.RelayToken{ID: uuid.NewString(), RelayName: r.Name, Hash: store.HashToken(plain), ExpiresAt: now.Add(ttl)}
 	if err := a.C.st.CreateRelayToken(ctx, t); err != nil {
 		return nil, err
 	}
-	return adminapi.CreateRelayToken201JSONResponse{Id: idFor("relay-token", t.ID), ExpiresAt: t.ExpiresAt, CreatedAt: time.Now(), Status: adminapi.RelayTokenStatus("active"), Token: plain}, nil
+	return adminapi.CreateRelayToken201JSONResponse{
+		Id:        idFor("relay-token", t.ID),
+		RelayId:   ptr(idFor("relay", r.Name)),
+		RelayName: r.Name,
+		ExpiresAt: t.ExpiresAt,
+		CreatedAt: now,
+		Status:    adminapi.RelayTokenStatus("active"),
+		Token:     plain,
+	}, nil
 }
 func (a *Admin) RevokeRelayToken(ctx context.Context, req adminapi.RevokeRelayTokenRequestObject) (adminapi.RevokeRelayTokenResponseObject, error) {
 	ts, _ := a.C.st.ListRelayTokens(ctx)

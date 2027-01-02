@@ -626,9 +626,10 @@ export interface paths {
         get: operations["listRelays"];
         put?: never;
         /**
-         * 注册 relay
-         * @description 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-         *     relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+         * 创建并预注册 relay
+         * @description 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+         *     持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+         *     独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
          */
         post: operations["registerRelay"];
         delete?: never;
@@ -647,11 +648,7 @@ export interface paths {
         /** 列出未使用的 relay 注册令牌 */
         get: operations["listRelayTokens"];
         put?: never;
-        /**
-         * 签发 relay 注册令牌
-         * @description relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。
-         */
-        post: operations["createRelayToken"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -672,6 +669,29 @@ export interface paths {
         post?: never;
         /** 作废 relay 注册令牌 */
         delete: operations["revokeRelayToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/relays/{relayId}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description relay 实体 UUID */
+                relayId: components["parameters"]["RelayId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 为指定 relay 重新签发一次性加入令牌
+         * @description 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。
+         */
+        post: operations["createRelayToken"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -778,6 +798,9 @@ export interface components {
                 [key: string]: string;
             };
             readonly status?: components["schemas"]["DNSProviderStatus"];
+            readonly last_error?: string;
+            /** Format: date-time */
+            readonly verified_at?: string;
         };
         CertificateIssuer: {
             readonly id: components["schemas"]["Uuid"];
@@ -799,6 +822,9 @@ export interface components {
             /** Format: date-time */
             readonly account_created_at?: string;
             readonly status?: components["schemas"]["CertificateIssuerStatus"];
+            readonly last_error?: string;
+            /** Format: date-time */
+            readonly verified_at?: string;
         };
         /** @description 可扩展的认证服务配置。第一期支持 `kind: oidc`；后续增加认证类型时扩展 kind 和对应字段， 不改变 auth_providers 集合的资源模型。 */
         AuthProvider: {
@@ -975,14 +1001,14 @@ export interface components {
             next_cursor?: string;
         };
         /**
-         * @description 域名配置状态；pending 表示等待 DNS/证书等准备，active 表示可用，disabled 表示管理员停用。
+         * @description 域名就绪状态；仅当绑定的 DNSProvider=ready（且 zone 覆盖域名）且 CertificateIssuer=ready 时为 ready。
          * @enum {string}
          */
-        DomainStatus: "pending" | "active" | "disabled" | "failed" | "deleted";
+        DomainStatus: "pending" | "ready" | "disabled" | "failed" | "deleted";
         /** @enum {string} */
-        DNSProviderStatus: "pending" | "active" | "disabled" | "failed" | "deleted";
+        DNSProviderStatus: "pending" | "verifying" | "ready" | "disabled" | "failed" | "deleted";
         /** @enum {string} */
-        CertificateIssuerStatus: "pending" | "active" | "disabled" | "failed" | "deleted";
+        CertificateIssuerStatus: "pending" | "verifying" | "ready" | "disabled" | "failed" | "deleted";
         /**
          * @description ACME account 由 agentserver 生成和持久化的状态。
          * @enum {string}
@@ -1011,7 +1037,7 @@ export interface components {
         /** @enum {string} */
         ServiceStatus: "pending" | "ready" | "failed" | "disabled" | "deleted";
         /** @enum {string} */
-        RelayStatus: "registering" | "active" | "draining" | "disabled" | "failed" | "deleted";
+        RelayStatus: "registering" | "cert_pending" | "active" | "draining" | "disabled" | "failed" | "deleted";
         /** @enum {string} */
         RelayTokenStatus: "active" | "used" | "expired" | "revoked" | "deleted";
         /** @description RFC 1123 label，小写，≤ 63 字符 */
@@ -1353,7 +1379,12 @@ export interface components {
             id: components["schemas"]["Uuid"];
             status: components["schemas"]["RelayStatus"];
             name: components["schemas"]["Label"];
-            public_key: components["schemas"]["PublicKey"];
+            /**
+             * Format: hostname
+             * @description relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定
+             */
+            domain: string;
+            public_key?: components["schemas"]["PublicKey"];
             /** @description 基础 URL，如 `https://relay-hk.agentsrv.example.com` */
             url: string;
             /**
@@ -1369,24 +1400,40 @@ export interface components {
             };
             /** @description host:port */
             stun?: string;
-            /** @description relay 会话是否在线 */
+            /** @description relay 控制面会话是否在线 */
             connected: boolean;
+            /** @description relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选 */
+            ready: boolean;
+            readonly last_error?: string;
             /** Format: date-time */
             connected_since?: string;
             nodes_online?: number;
         };
         RelayCreate: {
             name: components["schemas"]["Label"];
-            public_key: components["schemas"]["PublicKey"];
-            url: string;
+            /**
+             * Format: hostname
+             * @description relay 公网域名；必须命中一个 status=ready 的 InstanceDomain
+             */
+            domain: string;
             /** @description 省略则用默认路径 ws /ws、xhttp /x、httpupgrade /up */
             transports?: {
                 [key: string]: string;
             };
             stun?: string;
+            /** @description 一次性加入令牌有效期，Go duration，默认 24h */
+            ttl?: string;
+        };
+        RelayCreated: components["schemas"]["Relay"] & {
+            /** @description 严格绑定到该 relay 的一次性加入令牌；只返回这一次，传给独立部署的 agentrelay */
+            join_token: string;
+            /** Format: date-time */
+            token_expires_at: string;
         };
         RelayToken: {
             id: components["schemas"]["Uuid"];
+            relay_id?: components["schemas"]["Uuid"];
+            relay_name: components["schemas"]["Label"];
             status: components["schemas"]["RelayTokenStatus"];
             /** Format: date-time */
             expires_at: string;
@@ -1398,7 +1445,7 @@ export interface components {
             ttl?: string;
         };
         RelayTokenCreated: components["schemas"]["RelayToken"] & {
-            /** @description 令牌明文，只返回这一次；写进 relay 配置的 control.join_token */
+            /** @description 令牌明文，只返回这一次；写进 agentrelay 配置的 control.join_token_env */
             token: string;
         };
         RelayCert: {
@@ -1414,7 +1461,7 @@ export interface components {
             cert: string;
         };
         /** @enum {string} */
-        AsyncJobKind: "cert.issue.workspace" | "cert.issue.relay" | "dns.upsert" | "dns.delete" | "maintenance.gc";
+        AsyncJobKind: "provider.verify.dns" | "provider.verify.issuer" | "cert.issue.workspace" | "cert.issue.relay" | "dns.upsert" | "dns.delete" | "maintenance.gc";
         /** @enum {string} */
         AsyncJobStatus: "pending" | "running" | "succeeded" | "failed" | "dead" | "cancelled";
         /** @enum {string} */
@@ -1451,6 +1498,10 @@ export interface components {
         };
         AsyncJobCreate: {
             kind: components["schemas"]["AsyncJobKind"];
+            /** @description provider.verify.dns 目标 DNSProvider ID */
+            provider_id?: components["schemas"]["Uuid"];
+            /** @description provider.verify.issuer 目标 CertificateIssuer ID */
+            issuer_id?: components["schemas"]["Uuid"];
             /** @description cert.issue.workspace 目标 workspace 名称 */
             workspace?: string;
             /** @description cert.issue.relay 目标 relay 名称 */
@@ -2730,17 +2781,17 @@ export interface operations {
             };
         };
         responses: {
-            /** @description 已注册 */
+            /** @description 已预注册并返回一次性加入令牌 */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Relay"];
+                    "application/json": components["schemas"]["RelayCreated"];
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description 名字或公钥已注册（code NAME_TAKEN / IDENTITY_IN_USE） */
+            /** @description 域名尚未就绪（code DOMAIN_NOT_READY）或名字/域名已存在（code NAME_TAKEN） */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2771,30 +2822,6 @@ export interface operations {
             };
         };
     };
-    createRelayToken: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["RelayTokenCreate"];
-            };
-        };
-        responses: {
-            /** @description 已签发 */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RelayTokenCreated"];
-                };
-            };
-        };
-    };
     revokeRelayToken: {
         parameters: {
             query?: never;
@@ -2812,6 +2839,34 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createRelayToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description relay 实体 UUID */
+                relayId: components["parameters"]["RelayId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RelayTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description 已签发 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelayTokenCreated"];
+                };
             };
             404: components["responses"]["NotFound"];
         };

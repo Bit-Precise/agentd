@@ -2,6 +2,7 @@ package relay
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"strings"
 	"sync"
 	"time"
@@ -23,18 +24,47 @@ func newCertStore() *certStore {
 	return &certStore{own: map[string]*tls.Certificate{}, relay: map[string]*pb.RelayCert{}}
 }
 
-func (s *certStore) putOwnTLSCert(ev *pb.RelayTLSCertEvent) {
+func (s *certStore) putOwnTLSCert(ev *pb.RelayTLSCertEvent) bool {
 	if ev == nil || ev.Host == "" || len(ev.CertChainPem) == 0 || len(ev.KeyPem) == 0 {
-		return
+		return false
 	}
 	cert, err := tls.X509KeyPair(ev.CertChainPem, ev.KeyPem)
 	if err != nil {
-		return
+		return false
+	}
+	if len(cert.Certificate) > 0 {
+		if leaf, perr := x509.ParseCertificate(cert.Certificate[0]); perr == nil {
+			cert.Leaf = leaf
+		}
 	}
 	host := strings.ToLower(strings.TrimSuffix(ev.Host, "."))
 	s.mu.Lock()
 	s.own[host] = &cert
 	s.mu.Unlock()
+	return true
+}
+
+func (s *certStore) hasValidCert(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if host == "" {
+		return false
+	}
+	s.mu.RLock()
+	cert := s.own[host]
+	s.mu.RUnlock()
+	if cert == nil {
+		return false
+	}
+	if cert.Leaf != nil {
+		now := time.Now()
+		if now.Before(cert.Leaf.NotBefore.Add(-5*time.Minute)) || !now.Before(cert.Leaf.NotAfter) {
+			return false
+		}
+		if err := cert.Leaf.VerifyHostname(host); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *certStore) exactCert(host string) *tls.Certificate {

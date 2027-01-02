@@ -66,15 +66,15 @@ x-state-machines:
   instance_domain:
     initial: pending
     terminal: [deleted]
-    transitions: {pending: [active, failed, disabled, deleted], active: [disabled, failed, deleted], disabled: [pending, active, deleted], failed: [pending, disabled, deleted], deleted: []}
+    transitions: {pending: [ready, failed, disabled, deleted], ready: [pending, disabled, failed, deleted], disabled: [pending, ready, deleted], failed: [pending, ready, disabled, deleted], deleted: []}
   dns_provider:
     initial: pending
     terminal: [deleted]
-    transitions: {pending: [active, failed, disabled, deleted], active: [disabled, failed, deleted], disabled: [pending, active, deleted], failed: [pending, active, disabled, deleted], deleted: []}
+    transitions: {pending: [verifying, ready, failed, disabled, deleted], verifying: [ready, failed, disabled, deleted], ready: [verifying, disabled, failed, deleted], disabled: [pending, verifying, ready, deleted], failed: [pending, verifying, ready, disabled, deleted], deleted: []}
   certificate_issuer:
     initial: pending
     terminal: [deleted]
-    transitions: {pending: [active, failed, disabled, deleted], active: [disabled, failed, deleted], disabled: [pending, active, deleted], failed: [pending, active, disabled, deleted], deleted: []}
+    transitions: {pending: [verifying, ready, failed, disabled, deleted], verifying: [ready, failed, disabled, deleted], ready: [verifying, disabled, failed, deleted], disabled: [pending, verifying, ready, deleted], failed: [pending, verifying, ready, disabled, deleted], deleted: []}
   auth_provider:
     initial: pending
     terminal: [deleted]
@@ -126,7 +126,7 @@ x-state-machines:
   relay:
     initial: registering
     terminal: [deleted]
-    transitions: {registering: [active, failed, deleted], active: [draining, disabled, failed], draining: [active, disabled, deleted], disabled: [active, deleted], failed: [registering, active, deleted], deleted: []}
+    transitions: {registering: [cert_pending, failed, deleted], cert_pending: [active, failed, deleted], active: [cert_pending, draining, disabled, failed], draining: [active, disabled, deleted], disabled: [active, deleted], failed: [registering, cert_pending, active, deleted], deleted: []}
   relay_token:
     initial: active
     terminal: [used, expired, revoked, deleted]
@@ -1200,10 +1200,11 @@ paths:
       x-authorization:
         scope: instance
         roles: [instance_admin]
-      summary: 注册 relay
+      summary: 创建并预注册 relay
       description: |
-        登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-        relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+        按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+        持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+        独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
       requestBody:
         required: true
         content:
@@ -1211,13 +1212,13 @@ paths:
             schema: { $ref: "#/components/schemas/RelayCreate" }
       responses:
         "201":
-          description: 已注册
+          description: 已预注册并返回一次性加入令牌
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/Relay" }
+              schema: { $ref: "#/components/schemas/RelayCreated" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "409":
-          description: 名字或公钥已注册（code NAME_TAKEN / IDENTITY_IN_USE）
+          description: 域名尚未就绪（code DOMAIN_NOT_READY）或名字/域名已存在（code NAME_TAKEN）
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1239,30 +1240,6 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/RelayToken" }
-    post:
-      tags: [relays]
-      operationId: createRelayToken
-      x-audit: required
-      x-audience: [web_user]
-      x-authorization:
-        scope: instance
-        roles: [instance_admin]
-      summary: 签发 relay 注册令牌
-      description: >-
-        relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址，
-        agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。
-        AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RelayTokenCreate" }
-      responses:
-        "201":
-          description: 已签发
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/RelayTokenCreated" }
 
   /relays/tokens/{tokenId}:
     parameters:
@@ -1281,6 +1258,33 @@ paths:
       summary: 作废 relay 注册令牌
       responses:
         "204": { description: 已作废 }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /relays/{relayId}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/RelayId"
+    post:
+      tags: [relays]
+      operationId: createRelayToken
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 为指定 relay 重新签发一次性加入令牌
+      description: >-
+        为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RelayTokenCreate" }
+      responses:
+        "201":
+          description: 已签发
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RelayTokenCreated" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /relays/{relayId}:
@@ -1469,6 +1473,8 @@ components:
           additionalProperties: { type: string }
           description: 写入时提交的 provider 凭据（Cloudflare 可用 api_token，DNSPod 可用 secret_id / secret_key）；API 响应不返回它。
         status: { $ref: "#/components/schemas/DNSProviderStatus", readOnly: true }
+        last_error: { type: string, readOnly: true }
+        verified_at: { type: string, format: date-time, readOnly: true }
     CertificateIssuer:
       type: object
       required: [id, name, kind, directory]
@@ -1494,6 +1500,8 @@ components:
         account_status: { allOf: [{ $ref: "#/components/schemas/IssuerAccountStatus" }], readOnly: true }
         account_created_at: { type: string, format: date-time, readOnly: true }
         status: { $ref: "#/components/schemas/CertificateIssuerStatus", readOnly: true }
+        last_error: { type: string, readOnly: true }
+        verified_at: { type: string, format: date-time, readOnly: true }
     AuthProvider:
       type: object
       description: >-
@@ -1694,14 +1702,14 @@ components:
         next_cursor: { type: string }
     DomainStatus:
       type: string
-      enum: [pending, active, disabled, failed, deleted]
-      description: 域名配置状态；pending 表示等待 DNS/证书等准备，active 表示可用，disabled 表示管理员停用。
+      enum: [pending, ready, disabled, failed, deleted]
+      description: 域名就绪状态；仅当绑定的 DNSProvider=ready（且 zone 覆盖域名）且 CertificateIssuer=ready 时为 ready。
     DNSProviderStatus:
       type: string
-      enum: [pending, active, disabled, failed, deleted]
+      enum: [pending, verifying, ready, disabled, failed, deleted]
     CertificateIssuerStatus:
       type: string
-      enum: [pending, active, disabled, failed, deleted]
+      enum: [pending, verifying, ready, disabled, failed, deleted]
     IssuerAccountStatus:
       type: string
       enum: [not_created, creating, ready, failed]
@@ -1741,7 +1749,7 @@ components:
       enum: [pending, ready, failed, disabled, deleted]
     RelayStatus:
       type: string
-      enum: [registering, active, draining, disabled, failed, deleted]
+      enum: [registering, cert_pending, active, draining, disabled, failed, deleted]
     RelayTokenStatus:
       type: string
       enum: [active, used, expired, revoked, deleted]
@@ -2153,11 +2161,12 @@ components:
 
     Relay:
       type: object
-      required: [id, name, public_key, url, status, connected]
+      required: [id, name, domain, url, status, connected, ready]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
         status: { $ref: "#/components/schemas/RelayStatus" }
         name: { $ref: "#/components/schemas/Label" }
+        domain: { type: string, format: hostname, description: relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定 }
         public_key: { $ref: "#/components/schemas/PublicKey" }
         url: { type: string, description: 基础 URL，如 `https://relay-hk.agentsrv.example.com` }
         transports:
@@ -2166,26 +2175,45 @@ components:
           additionalProperties: { type: string }
           example: { ws: /ws, xhttp: /x, httpupgrade: /up }
         stun: { type: string, description: "host:port" }
-        connected: { type: boolean, description: relay 会话是否在线 }
+        connected: { type: boolean, description: relay 控制面会话是否在线 }
+        ready: { type: boolean, description: relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选 }
+        last_error: { type: string, readOnly: true }
         connected_since: { type: string, format: date-time }
         nodes_online: { type: integer }
     RelayCreate:
       type: object
-      required: [name, public_key, url]
+      required: [name, domain]
       properties:
         name: { $ref: "#/components/schemas/Label" }
-        public_key: { $ref: "#/components/schemas/PublicKey" }
-        url: { type: string }
+        domain:
+          type: string
+          format: hostname
+          description: relay 公网域名；必须命中一个 status=ready 的 InstanceDomain
         transports:
           type: object
           additionalProperties: { type: string }
           description: 省略则用默认路径 ws /ws、xhttp /x、httpupgrade /up
         stun: { type: string }
+        ttl: { type: string, description: 一次性加入令牌有效期，Go duration，默认 24h }
+    RelayCreated:
+      allOf:
+        - $ref: "#/components/schemas/Relay"
+        - type: object
+          required: [join_token, token_expires_at]
+          properties:
+            join_token:
+              type: string
+              description: 严格绑定到该 relay 的一次性加入令牌；只返回这一次，传给独立部署的 agentrelay
+            token_expires_at:
+              type: string
+              format: date-time
     RelayToken:
       type: object
-      required: [id, status, expires_at, created_at]
+      required: [id, relay_name, status, expires_at, created_at]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
+        relay_id: { $ref: "#/components/schemas/Uuid" }
+        relay_name: { $ref: "#/components/schemas/Label" }
         status: { $ref: "#/components/schemas/RelayTokenStatus" }
         expires_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
@@ -2199,7 +2227,7 @@ components:
         - type: object
           required: [token]
           properties:
-            token: { type: string, description: 令牌明文，只返回这一次；写进 relay 配置的 control.join_token }
+            token: { type: string, description: 令牌明文，只返回这一次；写进 agentrelay 配置的 control.join_token_env }
     RelayCert:
       type: object
       required: [id, workspace_id, relay_id, state, issued_at, expires_at, cert]
@@ -2217,6 +2245,8 @@ components:
     AsyncJobKind:
       type: string
       enum:
+        - provider.verify.dns
+        - provider.verify.issuer
         - cert.issue.workspace
         - cert.issue.relay
         - dns.upsert
@@ -2260,6 +2290,8 @@ components:
       required: [kind]
       properties:
         kind: { $ref: "#/components/schemas/AsyncJobKind" }
+        provider_id: { $ref: "#/components/schemas/Uuid", description: provider.verify.dns 目标 DNSProvider ID }
+        issuer_id: { $ref: "#/components/schemas/Uuid", description: provider.verify.issuer 目标 CertificateIssuer ID }
         workspace: { type: string, description: cert.issue.workspace 目标 workspace 名称 }
         relay_name: { type: string, description: cert.issue.relay 目标 relay 名称 }
         force: { type: boolean, description: 证书任务是否强制重签 }

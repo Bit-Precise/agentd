@@ -71,6 +71,7 @@ domain: ` + srvDomain + `
 listen: 127.0.0.1:0
 admin_listen: 127.0.0.1:0
 relay_join_token_env: SIM_MULTI_BOOTSTRAP
+dns_providers: { dev: { provider: selfsigned, zones: [` + srvDomain + `] } }
 tls: { mode: selfsigned }
 `
 	cfg1, _ := control.ParseServerConfig([]byte(cfgYAML))
@@ -130,16 +131,29 @@ tls: { mode: selfsigned }
 		return dial(ctx, "tcp", addr)
 	}
 
-	// relay-1 connects to agentserver replica #1 using ML-DSA-65 mTLS.
+	// Admin writes go to replica #1; pre-register relay-1 & relay-2 to get bound join tokens!
+	admin1, _ := adminapi.NewClientWithResponses("http://"+srv1.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+	reg1, err := admin1.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-1", Domain: relay1Host})
+	if err != nil || reg1.JSON201 == nil || reg1.JSON201.JoinToken == "" {
+		t.Fatalf("pre-register relay-1: %v %s", err, reg1.Body)
+	}
+	reg2, err := admin1.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-2", Domain: relay2Host})
+	if err != nil || reg2.JSON201 == nil || reg2.JSON201.JoinToken == "" {
+		t.Fatalf("pre-register relay-2: %v %s", err, reg2.Body)
+	}
+	t.Setenv("SIM_MULTI_R1_TOKEN", reg1.JSON201.JoinToken)
+	t.Setenv("SIM_MULTI_R2_TOKEN", reg2.JSON201.JoinToken)
+
+	// relay-1 connects to agentserver replica #1 using ML-DSA-65 mTLS and tls.mode=control.
 	r1Cfg, err := relay.ParseConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
-name: relay-1
-domain: ` + relay1Host + `
-url: https://` + relay1Host + `
 listen: 127.0.0.1:0
-control: { grpc_addr: "ctrl1.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, bootstrap_token_env: SIM_MULTI_BOOTSTRAP }
-tls: { mode: selfsigned }
+control: { grpc_addr: "ctrl1.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_MULTI_R1_TOKEN }
+tls: { mode: control }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -154,20 +168,16 @@ tls: { mode: selfsigned }
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots.AppendCertsFromPEM(r1.TLS.CAPEM)
 	r1Done := make(chan struct{})
 	go func() { r1.Run(ctx); close(r1Done) }()
 
-	// relay-2 connects to agentserver replica #2 using short-lived ML-DSA-65 Bearer Token!
+	// relay-2 connects to agentserver replica #2 using short-lived ML-DSA-65 Bearer Token and tls.mode=control!
 	r2Cfg, err := relay.ParseConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
-name: relay-2
-domain: ` + relay2Host + `
-url: https://` + relay2Host + `
 listen: 127.0.0.1:0
-control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: bearer, bootstrap_token_env: SIM_MULTI_BOOTSTRAP }
-tls: { mode: selfsigned }
+control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: bearer, join_token_env: SIM_MULTI_R2_TOKEN }
+tls: { mode: control }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +192,6 @@ tls: { mode: selfsigned }
 	if err != nil {
 		t.Fatal(err)
 	}
-	roots.AppendCertsFromPEM(r2.TLS.CAPEM)
 	r2Done := make(chan struct{})
 	go func() { r2.Run(ctx); close(r2Done) }()
 
@@ -233,18 +242,12 @@ control: { grpc_addr: "ctrl2.agentsrv.test:8443", server_name: "` + srvDomain + 
 		t.Fatalf("timeout waiting for: %s", what)
 	}
 
-	wait("both relays and edge visible across BOTH agentserver replicas", func() bool {
+	wait("both relays ready (with pushed TLS certs) and edge visible across BOTH agentserver replicas", func() bool {
 		ok1, _ := srv2.Coordinator.RelayConnected("relay-1") // enrolled on srv1, queried on srv2!
 		ok2, _ := srv1.Coordinator.RelayConnected("relay-2") // enrolled on srv2, queried on srv1!
 		oke, _ := srv1.Coordinator.EdgeConnected("edge-1")   // enrolled on srv2, queried on srv1!
-		return ok1 && ok2 && oke
+		return ok1 && ok2 && oke && srv2.Coordinator.RelayReady("relay-1") && srv1.Coordinator.RelayReady("relay-2")
 	})
-
-	// Admin writes go to replica #1; relay-2 & edge-1 are watching replica #2!
-	admin1, _ := adminapi.NewClientWithResponses("http://"+srv1.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
-		r.Header.Set("Authorization", "Bearer "+adminToken)
-		return nil
-	}))
 
 	wresp, err := admin1.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "home"})
 	if err != nil || wresp.JSON201 == nil {

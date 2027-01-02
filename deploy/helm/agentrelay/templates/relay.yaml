@@ -1,0 +1,188 @@
+{{- $full := include "agentrelay.fullname" . -}}
+{{- $keySecret := printf "%s-key" $full -}}
+{{- $tokenSecret := default (printf "%s-join-token" $full) .Values.existingSecret -}}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $keySecret }}
+  labels: {{- include "agentrelay.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Stable ML-DSA-65 seed (32 bytes): persisted across pod restarts so the relay
+  # reconnects with its already-bound public key without requiring a new token.
+  key: {{ include "agentrelay.keep" (list . $keySecret "key" (randBytes 32)) | quote }}
+{{- if not .Values.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $tokenSecret }}
+  labels: {{- include "agentrelay.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  {{ .Values.existingSecretKey }}: {{ default (include "agentrelay.keep" (list . $tokenSecret .Values.existingSecretKey "")) .Values.joinToken | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentrelay.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    apiVersion: agentd/v1
+    kind: AgentrelayConfiguration
+    {{- if .Values.relay.name }}
+    name: {{ .Values.relay.name }}
+    {{- end }}
+    {{- if .Values.relay.domain }}
+    domain: {{ .Values.relay.domain }}
+    {{- end }}
+    {{- if .Values.relay.url }}
+    url: {{ .Values.relay.url }}
+    {{- end }}
+    listen: ":8443"
+    key_env: AGENTRELAY_KEY
+    control:
+      grpc_addr: {{ required "control.grpcAddr is required" .Values.control.grpcAddr | quote }}
+      {{- if .Values.control.serverName }}
+      server_name: {{ .Values.control.serverName | quote }}
+      {{- end }}
+      auth_mode: {{ default "mtls" .Values.control.authMode }}
+      {{- if .Values.control.caSecretName }}
+      ca_file: /etc/agentrelay/control-ca/ca.crt
+      {{- else if .Values.control.caFetchUrl }}
+      ca_fetch_url: {{ .Values.control.caFetchUrl | quote }}
+      {{- end }}
+      join_token_env: AGENTRELAY_JOIN_TOKEN
+    {{- if eq .Values.tls.mode "acme" }}
+    tls: { mode: acme, email: {{ .Values.tls.email | quote }}, cache_dir: /var/cache/agentrelay/acme }
+    {{- else if eq .Values.tls.mode "file" }}
+    tls: { mode: file, cert_file: /etc/agentrelay/tls/tls.crt, key_file: /etc/agentrelay/tls/tls.key }
+    {{- else if eq .Values.tls.mode "selfsigned" }}
+    tls: { mode: selfsigned }
+    {{- else }}
+    tls: { mode: control }
+    {{- end }}
+    {{- if .Values.stun.enabled }}
+    stun: ":3478"
+    {{- end }}
+    log: { level: {{ .Values.log.level }}, format: {{ .Values.log.format }} }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentrelay.labels" . | nindent 4 }}
+spec:
+  replicas: 1   # one process per relay ML-DSA-65 identity
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/name: agentrelay, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: {{- include "agentrelay.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%v|%v|%v" .Values.relay .Values.control .Values.tls | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: agentrelay
+          image: {{ include "agentrelay.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run", "-c", "/etc/agentrelay/config.yaml"]
+          env:
+            - { name: AGENTRELAY_KEY, valueFrom: { secretKeyRef: { name: {{ $keySecret }}, key: key } } }
+            - { name: AGENTRELAY_JOIN_TOKEN, valueFrom: { secretKeyRef: { name: {{ $tokenSecret }}, key: {{ .Values.existingSecretKey }} } } }
+          ports:
+            - { name: https, containerPort: 8443 }
+            {{- if .Values.stun.enabled }}
+            - { name: stun, containerPort: 3478, protocol: UDP }
+            {{- end }}
+          readinessProbe: { httpGet: { path: /readyz, port: https, scheme: HTTPS }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe: { tcpSocket: { port: https }, initialDelaySeconds: 10, periodSeconds: 20 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/agentrelay/config.yaml, subPath: config.yaml }
+            {{- if .Values.control.caSecretName }}
+            - { name: control-ca, mountPath: /etc/agentrelay/control-ca, readOnly: true }
+            {{- end }}
+            {{- if eq .Values.tls.mode "file" }}
+            - { name: tls, mountPath: /etc/agentrelay/tls, readOnly: true }
+            {{- end }}
+            {{- if eq .Values.tls.mode "acme" }}
+            - { name: acme, mountPath: /var/cache/agentrelay }
+            {{- end }}
+          resources: {{- toYaml (.Values.resources | default dict) | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumes:
+        - { name: config, configMap: { name: {{ $full }} } }
+        {{- if .Values.control.caSecretName }}
+        - name: control-ca
+          secret: { secretName: {{ .Values.control.caSecretName }}, items: [{ key: {{ .Values.control.caSecretKey }}, path: ca.crt }] }
+        {{- end }}
+        {{- if eq .Values.tls.mode "file" }}
+        - { name: tls, secret: { secretName: {{ required "tls.secretName is required for tls.mode=file" .Values.tls.secretName }} } }
+        {{- end }}
+        {{- if eq .Values.tls.mode "acme" }}
+        - { name: acme, emptyDir: {} }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentrelay.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if and (eq .Values.service.type "LoadBalancer") .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.service.loadBalancerIP }}
+  {{- end }}
+  {{- if eq .Values.service.type "LoadBalancer" }}
+  externalTrafficPolicy: Local
+  {{- end }}
+  selector: { app.kubernetes.io/name: agentrelay, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports:
+    - { name: https, port: {{ .Values.service.port }}, targetPort: https, protocol: TCP }
+    {{- if .Values.stun.enabled }}
+    - { name: stun, port: {{ .Values.stun.port }}, targetPort: stun, protocol: UDP }
+    {{- end }}
+{{- if .Values.tlsRoute.enabled }}
+{{- if not .Values.tlsRoute.parentRefs }}{{ fail "tlsRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+{{- $tlsHosts := .Values.tlsRoute.hostnames }}
+{{- if and (not $tlsHosts) .Values.relay.domain }}{{- $tlsHosts = list .Values.relay.domain }}{{- end }}
+{{- if not $tlsHosts }}{{ fail "tlsRoute.hostnames (or relay.domain) is required when tlsRoute.enabled=true" }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "agentrelay.labels" . | nindent 4 }}
+    {{- with .Values.tlsRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with .Values.tlsRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson $tlsHosts }}
+  parentRefs: {{ toYaml .Values.tlsRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $full }}
+          port: {{ .Values.service.port }}
+{{- end }}

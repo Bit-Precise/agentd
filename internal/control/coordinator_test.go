@@ -36,11 +36,13 @@ func setup(t *testing.T) *fixture {
 	certs := NewCertManager(st, nil, nil, "", nil)
 	c := New(Options{Store: st, ServerKey: srvKey, Certs: certs})
 	relayKey, _ := identity.GenerateKey()
-	if err := st.CreateRelay(ctx, store.Relay{Name: "relay-hk", PublicKey: identity.Public(relayKey), URL: "https://relay.example.com"}); err != nil {
+	if err := st.CreateRelay(ctx, store.Relay{Name: "relay-hk", Domain: "relay.example.com", PublicKey: identity.Public(relayKey), URL: "https://relay.example.com", Status: "active", Ready: true}); err != nil {
 		t.Fatal(err)
 	}
+	_ = st.RenewComponentLease(ctx, "relay", "relay-hk", time.Minute, true)
 	other, _ := identity.GenerateKey()
-	st.CreateRelay(ctx, store.Relay{Name: "relay-sg", PublicKey: identity.Public(other), URL: "https://sg.example.com"})
+	_ = st.CreateRelay(ctx, store.Relay{Name: "relay-sg", Domain: "sg.example.com", PublicKey: identity.Public(other), URL: "https://sg.example.com", Status: "active", Ready: true})
+	_ = st.RenewComponentLease(ctx, "relay", "relay-sg", time.Minute, true)
 	wsKey, _ := identity.GenerateKey()
 	if err := st.CreateWorkspace(ctx, store.Workspace{Name: "home", BaseDomain: "home.example.com", PrivateKey: wsKey, Relay: "relay-hk"}); err != nil {
 		t.Fatal(err)

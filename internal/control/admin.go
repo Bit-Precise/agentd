@@ -237,9 +237,20 @@ func (a *Admin) joinCandidates(w http.ResponseWriter, r *http.Request) {
 		Preference int    `json:"preference"`
 	}
 	out := make([]candidate, 0, len(relays))
-	for i, relay := range relays {
+	for _, relay := range relays {
+		if len(relay.PublicKey) == 0 {
+			continue
+		}
 		connected, _ := a.C.RelayConnected(relay.Name)
-		out = append(out, candidate{RelayID: idFor("relay", relay.Name), URL: relay.URL, Status: "active", Connected: connected, Preference: i})
+		ready := a.C.RelayReady(relay.Name)
+		if !connected || !ready {
+			continue
+		}
+		out = append(out, candidate{RelayID: idFor("relay", relay.Name), URL: relay.URL, Status: "active", Connected: true, Preference: len(out)})
+	}
+	if len(out) == 0 {
+		writeJSONError(w, http.StatusServiceUnavailable, "NO_RELAY", "no ready relay candidates available")
+		return
 	}
 	resp := map[string]any{
 		"workspace_id": idFor("workspace", ws.Name), "workspace_domain": ws.BaseDomain,
@@ -913,8 +924,7 @@ func (a *Admin) DeleteUser(ctx context.Context, req adminapi.DeleteUserRequestOb
 // ---------------------------------------------------------------- instance configuration collections
 
 func (a *Admin) rawInstanceCollections(ctx context.Context) ([]adminapi.InstanceDomain, []adminapi.DNSProvider, []adminapi.CertificateIssuer, []adminapi.AuthProvider) {
-	defaultDomain := adminapi.InstanceDomain{Id: ptr(idFor("domain", a.Domain)), Domain: a.Domain, Name: a.Domain, Default: true, Status: ptr(adminapi.DomainStatusActive)}
-	domains := []adminapi.InstanceDomain{defaultDomain}
+	domains := []adminapi.InstanceDomain{}
 	dns := []adminapi.DNSProvider{}
 	issuers := []adminapi.CertificateIssuer{}
 	auth := []adminapi.AuthProvider{}
@@ -924,7 +934,7 @@ func (a *Admin) rawInstanceCollections(ctx context.Context) ([]adminapi.Instance
 			if !k.Valid() {
 				continue
 			}
-			dns = append(dns, adminapi.DNSProvider{Id: ptr(idFor("dns-provider", name)), Name: name, Kind: k, Zones: append([]string(nil), p.Zones...), Status: ptr(adminapi.DNSProviderStatusActive)})
+			dns = append(dns, adminapi.DNSProvider{Id: ptr(idFor("dns-provider", name)), Name: name, Kind: k, Zones: append([]string(nil), p.Zones...), Status: ptr(adminapi.DNSProviderStatusReady)})
 			kind := adminapi.CertificateIssuerKindLetsEncrypt
 			directory := p.Directory
 			if directory == "" {
@@ -933,7 +943,10 @@ func (a *Admin) rawInstanceCollections(ctx context.Context) ([]adminapi.Instance
 			if strings.Contains(directory, "pki.goog") {
 				kind = adminapi.CertificateIssuerKindGoogleTrustServices
 			}
-			issuers = append(issuers, adminapi.CertificateIssuer{Id: ptr(idFor("issuer", name)), Name: name, Kind: kind, Directory: directory, Status: ptr(adminapi.CertificateIssuerStatusActive), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created"))})
+			issuers = append(issuers, adminapi.CertificateIssuer{Id: ptr(idFor("issuer", name)), Name: name, Kind: kind, Directory: directory, Status: ptr(adminapi.CertificateIssuerStatusReady), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created"))})
+		}
+		if len(a.Config.DNSProviders) > 0 && a.Domain != "" {
+			domains = append(domains, adminapi.InstanceDomain{Id: ptr(idFor("domain", a.Domain)), Domain: a.Domain, Name: a.Domain, Default: true, Status: ptr(adminapi.DomainStatusReady)})
 		}
 		if a.Config.OIDC.Enabled {
 			name := "oidc"
@@ -1005,16 +1018,53 @@ func decodeIssuers(b []byte, def []adminapi.CertificateIssuer) []adminapi.Certif
 	return def
 }
 func (a *Admin) saveCollections(ctx context.Context, d []adminapi.InstanceDomain, dns []adminapi.DNSProvider, issuers []adminapi.CertificateIssuer, _ ...[]adminapi.AuthProvider) error {
+	recomputeDomainStatuses(d, dns, issuers, time.Now())
 	db, _ := json.Marshal(d)
 	dp, _ := json.Marshal(dns)
 	ci, _ := json.Marshal(issuers)
-	if err := a.C.st.SetInstanceSettings(ctx, store.InstanceSettings{Domain: a.Domain, DomainsJSON: db, DNSProvidersJSON: dp, CertificateIssuersJSON: ci}); err != nil {
+	if err := a.C.st.WithAdvisoryLock(ctx, "instance-settings-verify", func(lctx context.Context) error {
+		return a.C.st.SetInstanceSettings(lctx, store.InstanceSettings{Domain: a.Domain, DomainsJSON: db, DNSProvidersJSON: dp, CertificateIssuersJSON: ci})
+	}); err != nil {
 		return err
 	}
 	if a.C.certs != nil {
 		a.C.certs.Reconcile(ctx)
 	}
 	return nil
+}
+
+func (a *Admin) enqueueVerifyDNSProvider(ctx context.Context, providerID string) {
+	if providerID == "" {
+		return
+	}
+	req := store.EnqueueJobRequest{
+		Kind:        JobKindVerifyDNSProvider,
+		DedupeKey:   "verify-dns:" + providerID,
+		Payload:     verifyDNSProviderJobPayload{ProviderID: providerID},
+		MaxAttempts: 3,
+	}
+	if a.Jobs != nil {
+		_, _, _ = a.Jobs.Enqueue(ctx, req)
+	} else if a.C != nil && a.C.st != nil {
+		_, _, _ = a.C.st.EnqueueAsyncJob(ctx, req)
+	}
+}
+
+func (a *Admin) enqueueVerifyCertIssuer(ctx context.Context, issuerID string) {
+	if issuerID == "" {
+		return
+	}
+	req := store.EnqueueJobRequest{
+		Kind:        JobKindVerifyCertIssuer,
+		DedupeKey:   "verify-issuer:" + issuerID,
+		Payload:     verifyCertIssuerJobPayload{IssuerID: issuerID},
+		MaxAttempts: 3,
+	}
+	if a.Jobs != nil {
+		_, _, _ = a.Jobs.Enqueue(ctx, req)
+	} else if a.C != nil && a.C.st != nil {
+		_, _, _ = a.C.st.EnqueueAsyncJob(ctx, req)
+	}
 }
 func (a *Admin) domainByID(ctx context.Context, id string) (adminapi.InstanceDomain, bool) {
 	d, _, _, _ := a.instanceCollections(ctx)
@@ -1081,7 +1131,7 @@ func (a *Admin) CreateInstanceDomain(ctx context.Context, req adminapi.CreateIns
 			return adminapi.CreateInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "domain already exists")}, nil
 		}
 	}
-	v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Name: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Default: req.Body.Default, Status: ptr(adminapi.DomainStatusActive), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
+	v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Name: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Default: req.Body.Default, Status: ptr(adminapi.DomainStatusPending), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
 	if v.Default {
 		for i := range d {
 			d[i].Default = false
@@ -1091,7 +1141,7 @@ func (a *Admin) CreateInstanceDomain(ctx context.Context, req adminapi.CreateIns
 	if err := a.saveCollections(ctx, d, dns, ci); err != nil {
 		return nil, err
 	}
-	return adminapi.CreateInstanceDomain201JSONResponse(v), nil
+	return adminapi.CreateInstanceDomain201JSONResponse(d[len(d)-1]), nil
 }
 func (a *Admin) GetInstanceDomain(ctx context.Context, req adminapi.GetInstanceDomainRequestObject) (adminapi.GetInstanceDomainResponseObject, error) {
 	d, ok := a.domainByID(ctx, req.DomainId)
@@ -1190,11 +1240,12 @@ func (a *Admin) CreateDNSProvider(ctx context.Context, req adminapi.CreateDNSPro
 			return adminapi.CreateDNSProvider409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "provider already exists")}, nil
 		}
 	}
-	v := adminapi.DNSProvider{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusActive), Credentials: sealCredMap(a.C.st, req.Body.Credentials)}
+	v := adminapi.DNSProvider{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: sealCredMap(a.C.st, req.Body.Credentials)}
 	d = append(d, v)
 	if err := a.saveCollections(ctx, domains, d, ci); err != nil {
 		return nil, err
 	}
+	a.enqueueVerifyDNSProvider(ctx, *v.Id)
 	v.Credentials = nil
 	return adminapi.CreateDNSProvider200JSONResponse(v), nil
 }
@@ -1247,9 +1298,12 @@ func (a *Admin) UpdateDNSProvider(ctx context.Context, req adminapi.UpdateDNSPro
 	if req.Body.Credentials != nil && len(*req.Body.Credentials) > 0 {
 		creds = sealCredMap(a.C.st, req.Body.Credentials)
 	}
-	dp[i] = adminapi.DNSProvider{Id: dp[i].Id, Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusActive), Credentials: creds}
+	dp[i] = adminapi.DNSProvider{Id: dp[i].Id, Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: creds}
 	if err := a.saveCollections(ctx, domains, dp, ci); err != nil {
 		return nil, err
+	}
+	if dp[i].Id != nil {
+		a.enqueueVerifyDNSProvider(ctx, *dp[i].Id)
 	}
 	out := dp[i]
 	out.Credentials = nil
@@ -1292,11 +1346,12 @@ func (a *Admin) CreateCertificateIssuer(ctx context.Context, req adminapi.Create
 			return adminapi.CreateCertificateIssuer409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "issuer already exists")}, nil
 		}
 	}
-	v := adminapi.CertificateIssuer{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusActive), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created")), EabKeyId: sealStringPtr(a.C.st, req.Body.EabKeyId), EabHmacKey: sealStringPtr(a.C.st, req.Body.EabHmacKey)}
+	v := adminapi.CertificateIssuer{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created")), EabKeyId: sealStringPtr(a.C.st, req.Body.EabKeyId), EabHmacKey: sealStringPtr(a.C.st, req.Body.EabHmacKey)}
 	ci = append(ci, v)
 	if err := a.saveCollections(ctx, d, dp, ci); err != nil {
 		return nil, err
 	}
+	a.enqueueVerifyCertIssuer(ctx, *v.Id)
 	v.EabKeyId = nil
 	v.EabHmacKey = nil
 	return adminapi.CreateCertificateIssuer200JSONResponse(v), nil
@@ -1351,9 +1406,12 @@ func (a *Admin) UpdateCertificateIssuer(ctx context.Context, req adminapi.Update
 		eabKID = sealStringPtr(a.C.st, req.Body.EabKeyId)
 		eabHMAC = sealStringPtr(a.C.st, req.Body.EabHmacKey)
 	}
-	ci[i] = adminapi.CertificateIssuer{Id: ci[i].Id, Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusActive), AccountStatus: ci[i].AccountStatus, EabKeyId: eabKID, EabHmacKey: eabHMAC}
+	ci[i] = adminapi.CertificateIssuer{Id: ci[i].Id, Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: ci[i].AccountStatus, EabKeyId: eabKID, EabHmacKey: eabHMAC}
 	if err := a.saveCollections(ctx, d, dp, ci); err != nil {
 		return nil, err
+	}
+	if ci[i].Id != nil {
+		a.enqueueVerifyCertIssuer(ctx, *ci[i].Id)
 	}
 	out := ci[i]
 	out.EabKeyId = nil

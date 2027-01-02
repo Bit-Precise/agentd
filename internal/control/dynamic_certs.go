@@ -368,16 +368,203 @@ func issuerNameOf(ci *adminapi.CertificateIssuer, dp *adminapi.DNSProvider) stri
 
 func isActiveStatus(s *adminapi.DNSProviderStatus) bool {
 	if s == nil {
-		return true
+		return false
 	}
-	return *s != adminapi.DNSProviderStatusDisabled && *s != adminapi.DNSProviderStatusDeleted
+	return *s == adminapi.DNSProviderStatusReady
 }
 
 func isActiveIssuerStatus(s *adminapi.CertificateIssuerStatus) bool {
 	if s == nil {
-		return true
+		return false
 	}
-	return *s != adminapi.CertificateIssuerStatusDisabled && *s != adminapi.CertificateIssuerStatusDeleted
+	return *s == adminapi.CertificateIssuerStatusReady
+}
+
+func domainCoveredByZones(domain string, zones []string) bool {
+	target := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	if target == "" {
+		return false
+	}
+	for _, z := range zones {
+		z = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(z), "."))
+		if z != "" && inZone(target, z) {
+			return true
+		}
+	}
+	return false
+}
+
+// recomputeDomainStatuses derives each InstanceDomain's readiness strictly from
+// its bound DNSProvider and CertificateIssuer:
+//
+//	Domain.status == ready
+//	  iff dns_provider_id points to a ready DNSProvider whose zones cover domain
+//	  AND certificate_issuer_id points to a ready CertificateIssuer.
+//
+// Disabled/deleted domains are left untouched. Returns true if any domain
+// transitioned into ready.
+func recomputeDomainStatuses(domains []adminapi.InstanceDomain, providers []adminapi.DNSProvider, issuers []adminapi.CertificateIssuer, now time.Time) (anyBecameReady bool) {
+	provByID := make(map[string]adminapi.DNSProvider, len(providers))
+	for _, p := range providers {
+		if p.Id != nil {
+			provByID[*p.Id] = p
+		}
+	}
+	issByID := make(map[string]adminapi.CertificateIssuer, len(issuers))
+	for _, ci := range issuers {
+		if ci.Id != nil {
+			issByID[*ci.Id] = ci
+		}
+	}
+	for i := range domains {
+		d := &domains[i]
+		prevReady := d.Status != nil && *d.Status == adminapi.DomainStatusReady
+		if d.Status != nil && (*d.Status == adminapi.DomainStatusDisabled || *d.Status == adminapi.DomainStatusDeleted) {
+			continue
+		}
+		var reasons []string
+		failed := false
+
+		// Check DNSProvider binding + readiness + zone coverage.
+		if d.DnsProviderId == nil || *d.DnsProviderId == "" {
+			reasons = append(reasons, "dns_provider_id is not bound")
+		} else if dp, ok := provByID[*d.DnsProviderId]; !ok {
+			failed = true
+			reasons = append(reasons, "bound DNS provider not found")
+		} else if !domainCoveredByZones(d.Domain, dp.Zones) {
+			failed = true
+			reasons = append(reasons, fmt.Sprintf("DNS provider %q zones %v do not cover %s", dp.Name, dp.Zones, d.Domain))
+		} else if dp.Status == nil || *dp.Status == adminapi.DNSProviderStatusPending || *dp.Status == adminapi.DNSProviderStatusVerifying {
+			reasons = append(reasons, fmt.Sprintf("DNS provider %q is not ready yet", dp.Name))
+		} else if *dp.Status != adminapi.DNSProviderStatusReady {
+			failed = true
+			if dp.LastError != nil && *dp.LastError != "" {
+				reasons = append(reasons, fmt.Sprintf("DNS provider %q failed: %s", dp.Name, *dp.LastError))
+			} else {
+				reasons = append(reasons, fmt.Sprintf("DNS provider %q status is %s", dp.Name, *dp.Status))
+			}
+		}
+
+		// Check CertificateIssuer binding + readiness.
+		if d.CertificateIssuerId == nil || *d.CertificateIssuerId == "" {
+			reasons = append(reasons, "certificate_issuer_id is not bound")
+		} else if ci, ok := issByID[*d.CertificateIssuerId]; !ok {
+			failed = true
+			reasons = append(reasons, "bound certificate issuer not found")
+		} else if ci.Status == nil || *ci.Status == adminapi.CertificateIssuerStatusPending || *ci.Status == adminapi.CertificateIssuerStatusVerifying {
+			reasons = append(reasons, fmt.Sprintf("certificate issuer %q is not ready yet", ci.Name))
+		} else if *ci.Status != adminapi.CertificateIssuerStatusReady {
+			failed = true
+			if ci.LastError != nil && *ci.LastError != "" {
+				reasons = append(reasons, fmt.Sprintf("certificate issuer %q failed: %s", ci.Name, *ci.LastError))
+			} else {
+				reasons = append(reasons, fmt.Sprintf("certificate issuer %q status is %s", ci.Name, *ci.Status))
+			}
+		}
+
+		if len(reasons) == 0 {
+			st := adminapi.DomainStatusReady
+			d.Status = &st
+			d.LastError = nil
+			if !prevReady || d.VerifiedAt == nil {
+				t := now.UTC()
+				d.VerifiedAt = &t
+			}
+			if !prevReady {
+				anyBecameReady = true
+			}
+		} else if failed {
+			st := adminapi.DomainStatusFailed
+			d.Status = &st
+			msg := strings.Join(reasons, "; ")
+			d.LastError = &msg
+		} else {
+			st := adminapi.DomainStatusPending
+			d.Status = &st
+			msg := strings.Join(reasons, "; ")
+			d.LastError = &msg
+		}
+	}
+	return anyBecameReady
+}
+
+// buildACMEIssuerFromDynamic constructs an ACMEIssuer from a persisted
+// CertificateIssuer record (decrypting any sealed EAB credentials).
+func (r *dynamicIssuerResolver) buildACMEIssuer(ci adminapi.CertificateIssuer, dnsClient DNSClient) (*ACMEIssuer, error) {
+	acmeIssuer := &ACMEIssuer{
+		Store:           r.st,
+		Directory:       LetsEncrypt,
+		DNS:             dnsClient,
+		PropagationWait: r.propagation,
+		http:            r.httpClient,
+	}
+	if ci.Directory != "" {
+		acmeIssuer.Directory = ci.Directory
+	} else if ci.Kind == adminapi.CertificateIssuerKindGoogleTrustServices {
+		acmeIssuer.Directory = GoogleTrustServices
+	}
+	if ci.Email != nil {
+		acmeIssuer.Email = string(*ci.Email)
+	}
+	kid, err := openStringPtr(r.st, ci.EabKeyId)
+	if err != nil {
+		return nil, fmt.Errorf("certificate issuer %s eab_key_id: %w", ci.Name, err)
+	}
+	hmacRaw, err := openStringPtr(r.st, ci.EabHmacKey)
+	if err != nil {
+		return nil, fmt.Errorf("certificate issuer %s eab_hmac_key: %w", ci.Name, err)
+	}
+	if kid != "" && hmacRaw != "" {
+		hmacBytes, err := DecodeEABKey(hmacRaw)
+		if err != nil {
+			return nil, fmt.Errorf("certificate issuer %s eab_hmac_key: %w", ci.Name, err)
+		}
+		acmeIssuer.EAB = &acme.ExternalAccountBinding{KID: kid, Key: hmacBytes}
+	}
+	return acmeIssuer, nil
+}
+
+// buildDNSClientFromDynamic constructs a DNSClient from a persisted DNSProvider
+// record, respecting r.dnsFactory in tests.
+func (r *dynamicIssuerResolver) buildDNSClientFromDynamic(dp adminapi.DNSProvider) (DNSClient, error) {
+	creds, err := openCredMap(r.st, dp.Credentials)
+	if err != nil {
+		return nil, fmt.Errorf("dns provider %s: %w", dp.Name, err)
+	}
+	if r.dnsFactory != nil {
+		return r.dnsFactory(dp.Kind, creds)
+	}
+	return buildDNSClient(dp.Kind, creds)
+}
+
+// hasReadyDomain reports whether host is covered by an InstanceDomain whose
+// status is ready.
+func (r *dynamicIssuerResolver) hasReadyDomain(ctx context.Context, host string) (matchedDomain *adminapi.InstanceDomain, allDomains []adminapi.InstanceDomain, err error) {
+	if r == nil || r.st == nil {
+		return nil, nil, nil
+	}
+	settings, err := r.st.GetInstanceSettings(ctx)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	if len(settings.DomainsJSON) > 0 {
+		_ = json.Unmarshal(settings.DomainsJSON, &allDomains)
+	}
+	target := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	for i := range allDomains {
+		d := &allDomains[i]
+		dom := strings.ToLower(strings.TrimSuffix(d.Domain, "."))
+		if dom == "" || !inZone(target, dom) {
+			continue
+		}
+		if matchedDomain == nil || len(dom) > len(strings.TrimSuffix(strings.ToLower(matchedDomain.Domain), ".")) {
+			matchedDomain = d
+		}
+	}
+	return matchedDomain, allDomains, nil
 }
 
 func buildDNSClient(kind adminapi.DNSProviderKind, creds map[string]string) (DNSClient, error) {

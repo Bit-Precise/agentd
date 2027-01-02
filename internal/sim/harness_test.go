@@ -107,6 +107,7 @@ domain: ` + srvDomain + `
 listen: 127.0.0.1:0
 admin_listen: 127.0.0.1:0
 relay_join_token_env: SIM_BOOTSTRAP_TOKEN
+dns_providers: { dev: { provider: selfsigned, zones: [` + srvDomain + `] } }
 tls: { mode: selfsigned }
 `))
 	if err != nil {
@@ -123,19 +124,33 @@ tls: { mode: selfsigned }
 	srvDone := make(chan struct{})
 	go func() { s.srv.Run(ctx); close(srvDone) }()
 
-	// Trust agentserver's dev self-signed CA (for workspace wildcard certs).
+	s.admin, _ = adminapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+	s.ws, _ = userapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+ownerSub)
+		return nil
+	}))
+
+	// Trust agentserver's dev self-signed CA (used for both workspace wildcard certs and control-pushed relay TLS certs).
 	s.roots = pki.Pool(s.srv.TLS.CAPEM)
 
-	// Start pure-hub agentrelay (enrolls via ML-DSA-65 mTLS).
+	// Step 1-3: Pre-register relay-1 in agentserver -> verifies domain readiness -> issues bound join_token & enqueues cert.issue.relay.
+	regResp, err := s.admin.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: relayName, Domain: relayHost})
+	if err != nil || regResp.JSON201 == nil || regResp.JSON201.JoinToken == "" {
+		t.Fatalf("pre-register relay: %v %s", err, regResp.Body)
+	}
+	t.Setenv("SIM_RELAY_JOIN_TOKEN", regResp.JSON201.JoinToken)
+
+	// Step 4-7: Start standalone pure-hub agentrelay with ONLY control.grpc_addr + bound join_token + tls.mode=control
+	// (no static name/domain/url or static TLS cert — everything comes from agentserver!).
 	rcfg, err := relay.ParseConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
-name: ` + relayName + `
-domain: ` + relayHost + `
-url: https://` + relayHost + `
 listen: 127.0.0.1:0
-control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token_env: SIM_BOOTSTRAP_TOKEN }
-tls: { mode: selfsigned }
+control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, join_token_env: SIM_RELAY_JOIN_TOKEN }
+tls: { mode: control }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +165,6 @@ tls: { mode: selfsigned }
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.roots.AppendCertsFromPEM(s.relay.TLS.CAPEM)
 	relayDone := make(chan struct{})
 	go func() { s.relay.Run(ctx); close(relayDone) }()
 
@@ -182,17 +196,9 @@ control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token
 
 	t.Cleanup(func() { cancel(); <-edgeDone; <-relayDone; <-srvDone })
 
-	s.admin, _ = adminapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
-		r.Header.Set("Authorization", "Bearer "+adminToken)
-		return nil
-	}))
-	s.ws, _ = userapi.NewClientWithResponses("http://"+s.srv.AdminAddr().String()+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
-		r.Header.Set("Authorization", "Bearer "+ownerSub)
-		return nil
-	}))
-	s.eventually("relay enrolls and renews lease", func() bool {
+	s.eventually("relay enrolls, receives pushed TLS cert, passes /readyz and reports ready=true", func() bool {
 		ok, _ := s.srv.Coordinator.RelayConnected(relayName)
-		return ok
+		return ok && s.srv.Coordinator.RelayReady(relayName)
 	})
 	s.eventually("edge enrolls and renews lease", func() bool {
 		ok, _ := s.srv.Coordinator.EdgeConnected(edgeName)

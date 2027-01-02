@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -42,7 +43,10 @@ type Server struct {
 	httpLn   net.Listener
 	stunPC   net.PacketConn
 	relaySrv *http.Server
-	own      map[string]bool
+
+	ownMu  sync.RWMutex
+	domain string
+	own    map[string]bool
 }
 
 // Options adjust NewServer for embedding (tests, sim).
@@ -82,7 +86,11 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 			lg.Info("generated relay key", "file", cfg.KeyFile)
 		}
 	}
-	src, err := tlsutil.New(cfg.TLS, tlsutil.Options{Names: []string{cfg.Domain}})
+	var tlsNames []string
+	if cfg.Domain != "" {
+		tlsNames = []string{cfg.Domain}
+	}
+	src, err := tlsutil.New(cfg.TLS, tlsutil.Options{Names: tlsNames})
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +103,7 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 		peerDial.RootCAs = pool
 	}
 	stun := ""
-	if cfg.STUN != "" {
+	if cfg.STUN != "" && cfg.Domain != "" {
 		_, port, _ := net.SplitHostPort(cfg.STUN)
 		stun = net.JoinHostPort(cfg.Domain, port)
 	}
@@ -119,9 +127,20 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 		Logger:         lg,
 	})
 
-	s := &Server{Config: cfg, Key: key, TLS: src, log: lg, certs: newCertStore(), own: map[string]bool{}}
+	s := &Server{
+		Config: cfg,
+		Key:    key,
+		TLS:    src,
+		log:    lg,
+		certs:  newCertStore(),
+		domain: strings.ToLower(strings.TrimSuffix(cfg.Domain, ".")),
+		own:    map[string]bool{},
+	}
 	for _, n := range src.Names {
 		s.own[n] = true
+	}
+	if s.domain != "" {
+		s.own[s.domain] = true
 	}
 	s.Backend = &Backend{
 		Client:   cc,
@@ -129,9 +148,38 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 		Log:      lg,
 		cache:    newAnswerCache(cfg.Cache.MaxEntries),
 	}
-	s.Backend.OnRelayCert = s.certs.putRelayCert
-	s.Backend.OnRelayTLS = s.certs.putOwnTLSCert
 	s.Hub = NewHub(cfg.Name, key, s.Backend, peerDial, lg)
+	s.Backend.OnRelayCert = s.certs.putRelayCert
+	s.Backend.OnEnrolled = func(resp *pb.EnrollResponse) {
+		if resp == nil {
+			return
+		}
+		if resp.RelayName != "" {
+			s.Hub.SetName(resp.RelayName)
+		}
+		if resp.RelayDomain != "" {
+			dom := strings.ToLower(strings.TrimSuffix(resp.RelayDomain, "."))
+			s.ownMu.Lock()
+			s.domain = dom
+			s.own[dom] = true
+			s.ownMu.Unlock()
+		}
+		s.Backend.TriggerLease()
+	}
+	s.Backend.OnRelayTLS = func(ev *pb.RelayTLSCertEvent) {
+		if s.certs.putOwnTLSCert(ev) {
+			dom := strings.ToLower(strings.TrimSuffix(ev.Host, "."))
+			s.ownMu.Lock()
+			if s.domain == "" {
+				s.domain = dom
+			}
+			s.own[dom] = true
+			s.ownMu.Unlock()
+			s.log.Info("loaded relay TLS certificate from agentserver", "host", dom)
+			s.Backend.TriggerLease()
+		}
+	}
+	s.Backend.IsReady = s.IsReady
 
 	mux := http.NewServeMux()
 	if p := cfg.Transports["ws"]; p != "" {
@@ -145,8 +193,11 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 	}
 	mux.HandleFunc("/.well-known/agentd", s.wellKnown)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if !s.Backend.Connected() {
-			http.Error(w, "control plane not enrolled", http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("ok\n"))
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !s.IsReady() {
+			http.Error(w, "relay not ready (waiting for enrollment and valid TLS certificate)", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok\n"))
@@ -203,21 +254,51 @@ func (s *Server) wellKnown(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// IsReady reports whether this relay is enrolled with agentserver AND holds a
+// valid TLS certificate matching its bound domain.
+func (s *Server) IsReady() bool {
+	if s.Backend == nil || !s.Backend.Connected() {
+		return false
+	}
+	s.ownMu.RLock()
+	dom := s.domain
+	s.ownMu.RUnlock()
+	if dom == "" {
+		return false
+	}
+	if s.certs.hasValidCert(dom) {
+		return true
+	}
+	// If explicitly configured with a local file or selfsigned cert (non-control mode),
+	// treat it as ready when the local TLS source serves a certificate.
+	if s.Config.TLS.Mode != "control" && s.TLS != nil {
+		if cert, err := s.TLS.GetCertificate(&tls.ClientHelloInfo{ServerName: dom}); err == nil && cert != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // tlsConfig serves ONLY this relay's own exact domain certificate (preferring
-// the ACME certificate pushed by agentserver over the local fallback).
+// the certificate pushed by agentserver over any local fallback).
 func (s *Server) tlsConfig() *tls.Config {
 	own := s.TLS.TLSConfig(func(h *tls.ClientHelloInfo) *tls.Certificate {
 		name := strings.ToLower(strings.TrimSuffix(h.ServerName, "."))
 		if name == "" {
-			name = strings.ToLower(strings.TrimSuffix(s.Config.Domain, "."))
+			s.ownMu.RLock()
+			name = s.domain
+			s.ownMu.RUnlock()
 		}
 		return s.certs.exactCert(name)
 	})
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		GetConfigForClient: func(h *tls.ClientHelloInfo) (*tls.Config, error) {
-			sni := strings.ToLower(h.ServerName)
-			if sni == "" || s.own[sni] || s.TLS.IsChallenge(h) {
+			sni := strings.ToLower(strings.TrimSuffix(h.ServerName, "."))
+			s.ownMu.RLock()
+			allowed := sni == "" || s.own[sni]
+			s.ownMu.RUnlock()
+			if allowed || s.TLS.IsChallenge(h) {
 				return own, nil
 			}
 			return nil, errors.New("unknown server name on pure relay")

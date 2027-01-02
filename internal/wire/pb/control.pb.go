@@ -226,6 +226,9 @@ type EnrollResponse struct {
 	CertExpiresAt   uint64                 `protobuf:"varint,4,opt,name=cert_expires_at,json=certExpiresAt,proto3" json:"cert_expires_at,omitempty"`       // Unix 秒
 	BearerToken     string                 `protobuf:"bytes,5,opt,name=bearer_token,json=bearerToken,proto3" json:"bearer_token,omitempty"`                // 短期 ML-DSA-65 签名 Bearer Token（按需签发）
 	BearerExpiresAt uint64                 `protobuf:"varint,6,opt,name=bearer_expires_at,json=bearerExpiresAt,proto3" json:"bearer_expires_at,omitempty"` // Unix 秒
+	RelayName       string                 `protobuf:"bytes,7,opt,name=relay_name,json=relayName,proto3" json:"relay_name,omitempty"`                      // 仅 Relay：控制面分配/绑定的权威 relay 名称
+	RelayDomain     string                 `protobuf:"bytes,8,opt,name=relay_domain,json=relayDomain,proto3" json:"relay_domain,omitempty"`                // 仅 Relay：控制面绑定的精确单域名
+	RelayUrl        string                 `protobuf:"bytes,9,opt,name=relay_url,json=relayUrl,proto3" json:"relay_url,omitempty"`                         // 仅 Relay：控制面绑定的对外 HTTPS URL
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -302,6 +305,27 @@ func (x *EnrollResponse) GetBearerExpiresAt() uint64 {
 	return 0
 }
 
+func (x *EnrollResponse) GetRelayName() string {
+	if x != nil {
+		return x.RelayName
+	}
+	return ""
+}
+
+func (x *EnrollResponse) GetRelayDomain() string {
+	if x != nil {
+		return x.RelayDomain
+	}
+	return ""
+}
+
+func (x *EnrollResponse) GetRelayUrl() string {
+	if x != nil {
+		return x.RelayUrl
+	}
+	return ""
+}
+
 type ReportAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Status        Status                 `protobuf:"varint,1,opt,name=status,proto3,enum=agentd.v1.Status" json:"status,omitempty"`
@@ -363,6 +387,7 @@ type LeaseRequest struct {
 	FullSync      bool                   `protobuf:"varint,5,opt,name=full_sync,json=fullSync,proto3" json:"full_sync,omitempty"`            // true 表示 online_nodes 为全量列表，用于替换该 Relay 的旧在线表
 	NewlyOnline   [][]byte               `protobuf:"bytes,6,rep,name=newly_online,json=newlyOnline,proto3" json:"newly_online,omitempty"`    // 增量上线节点
 	NewlyOffline  [][]byte               `protobuf:"bytes,7,rep,name=newly_offline,json=newlyOffline,proto3" json:"newly_offline,omitempty"` // 增量下线节点
+	Ready         bool                   `protobuf:"varint,8,opt,name=ready,proto3" json:"ready,omitempty"`                                  // 仅 Relay：是否已加载控制面下发的有效单域名 TLS 证书并通过自检
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -444,6 +469,13 @@ func (x *LeaseRequest) GetNewlyOffline() [][]byte {
 		return x.NewlyOffline
 	}
 	return nil
+}
+
+func (x *LeaseRequest) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
 }
 
 type LeaseResponse struct {
@@ -566,6 +598,7 @@ type RelayPeerInfo struct {
 	Transports    map[string]string      `protobuf:"bytes,4,rep,name=transports,proto3" json:"transports,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Stun          string                 `protobuf:"bytes,5,opt,name=stun,proto3" json:"stun,omitempty"`
 	Online        bool                   `protobuf:"varint,6,opt,name=online,proto3" json:"online,omitempty"`
+	Ready         bool                   `protobuf:"varint,7,opt,name=ready,proto3" json:"ready,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -638,6 +671,13 @@ func (x *RelayPeerInfo) GetStun() string {
 func (x *RelayPeerInfo) GetOnline() bool {
 	if x != nil {
 		return x.Online
+	}
+	return false
+}
+
+func (x *RelayPeerInfo) GetReady() bool {
+	if x != nil {
+		return x.Ready
 	}
 	return false
 }
@@ -999,17 +1039,21 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\fissue_bearer\x18\a \x01(\bR\vissueBearer\"I\n" +
 	"\x10EdgeRegistration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
-	"\finternal_url\x18\x02 \x01(\tR\vinternalUrl\"\xdf\x01\n" +
+	"\finternal_url\x18\x02 \x01(\tR\vinternalUrl\"\xbe\x02\n" +
 	"\x0eEnrollResponse\x12\x1b\n" +
 	"\tspiffe_id\x18\x01 \x01(\tR\bspiffeId\x12\x19\n" +
 	"\bcert_pem\x18\x02 \x01(\fR\acertPem\x12\x1e\n" +
 	"\vca_cert_pem\x18\x03 \x01(\fR\tcaCertPem\x12&\n" +
 	"\x0fcert_expires_at\x18\x04 \x01(\x04R\rcertExpiresAt\x12!\n" +
 	"\fbearer_token\x18\x05 \x01(\tR\vbearerToken\x12*\n" +
-	"\x11bearer_expires_at\x18\x06 \x01(\x04R\x0fbearerExpiresAt\"P\n" +
+	"\x11bearer_expires_at\x18\x06 \x01(\x04R\x0fbearerExpiresAt\x12\x1d\n" +
+	"\n" +
+	"relay_name\x18\a \x01(\tR\trelayName\x12!\n" +
+	"\frelay_domain\x18\b \x01(\tR\vrelayDomain\x12\x1b\n" +
+	"\trelay_url\x18\t \x01(\tR\brelayUrl\"P\n" +
 	"\tReportAck\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xf9\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x8f\x02\n" +
 	"\fLeaseRequest\x12,\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x18.agentd.v1.ComponentKindR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +
@@ -1018,7 +1062,8 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\fonline_nodes\x18\x04 \x03(\fR\vonlineNodes\x12\x1b\n" +
 	"\tfull_sync\x18\x05 \x01(\bR\bfullSync\x12!\n" +
 	"\fnewly_online\x18\x06 \x03(\fR\vnewlyOnline\x12#\n" +
-	"\rnewly_offline\x18\a \x03(\fR\fnewlyOffline\"`\n" +
+	"\rnewly_offline\x18\a \x03(\fR\fnewlyOffline\x12\x14\n" +
+	"\x05ready\x18\b \x01(\bR\x05ready\"`\n" +
 	"\rLeaseResponse\x12\x1f\n" +
 	"\vserver_time\x18\x01 \x01(\x04R\n" +
 	"serverTime\x12.\n" +
@@ -1026,7 +1071,7 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\fWatchRequest\x12,\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x18.agentd.v1.ComponentKindR\x04kind\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12#\n" +
-	"\rsince_version\x18\x03 \x01(\x04R\fsinceVersion\"\x89\x02\n" +
+	"\rsince_version\x18\x03 \x01(\x04R\fsinceVersion\"\x9f\x02\n" +
 	"\rRelayPeerInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
@@ -1036,7 +1081,8 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"transports\x18\x04 \x03(\v2(.agentd.v1.RelayPeerInfo.TransportsEntryR\n" +
 	"transports\x12\x12\n" +
 	"\x04stun\x18\x05 \x01(\tR\x04stun\x12\x16\n" +
-	"\x06online\x18\x06 \x01(\bR\x06online\x1a=\n" +
+	"\x06online\x18\x06 \x01(\bR\x06online\x12\x14\n" +
+	"\x05ready\x18\a \x01(\bR\x05ready\x1a=\n" +
 	"\x0fTransportsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"|\n" +

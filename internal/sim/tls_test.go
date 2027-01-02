@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"agentd/internal/adminapi"
 	"agentd/internal/control"
 	"agentd/internal/identity"
 	"agentd/internal/pgtest"
@@ -113,15 +114,25 @@ dns_providers: { public-ca: { provider: selfsigned, zones: [` + srvDomain + `] }
 	go func() { srv.Run(ctx); close(srvDone) }()
 
 	s := &stack{t: t, ctx: ctx, srv: srv, roots: pki.Pool(srv.TLS.CAPEM)}
+	adminCl, err := adminapi.NewClientWithResponses("http://"+srv.AdminAddr().String()+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	regResp, err := adminCl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: relayName, Domain: relayHost})
+	if err != nil || regResp.JSON201 == nil || regResp.JSON201.JoinToken == "" {
+		t.Fatalf("pre-register relay: %v %s", err, regResp.Body)
+	}
+	t.Setenv("SIM_TLS_RELAY_TOKEN", regResp.JSON201.JoinToken)
+
 	rcfg, err := relay.ParseConfig([]byte(`
 apiVersion: agentd/v1
 kind: AgentrelayConfiguration
-name: ` + relayName + `
-domain: ` + relayHost + `
-url: https://` + relayHost + `
 listen: 127.0.0.1:0
-control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, bootstrap_token_env: SIM_RELAY_TOKEN }
-tls: { mode: selfsigned }
+control: { grpc_addr: "` + srvDomain + `:8443", auth_mode: mtls, join_token_env: SIM_TLS_RELAY_TOKEN }
+tls: { mode: control }
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +150,7 @@ tls: { mode: selfsigned }
 	go func() { s.relay.Run(ctx); close(relayDone) }()
 	t.Cleanup(func() { cancel(); <-relayDone; <-srvDone })
 
-	// Client trusts ONLY the simulated public ACME CA — NOT relay's local self-signed CA.
+	// Client trusts ONLY the simulated public ACME CA — NOT any local self-signed CA.
 	pubRoots := x509.NewCertPool()
 	pubRoots.AddCert(caCert)
 	hc := &http.Client{
@@ -150,13 +161,13 @@ tls: { mode: selfsigned }
 		},
 	}
 
-	s.eventually("relay serves agentserver-issued public TLS certificate", func() bool {
-		resp, err := hc.Get("https://" + relayHost + "/healthz")
+	s.eventually("relay serves agentserver-issued public TLS certificate and passes /readyz", func() bool {
+		resp, err := hc.Get("https://" + relayHost + "/readyz")
 		if err != nil {
 			return false
 		}
 		resp.Body.Close()
-		return resp.StatusCode == http.StatusOK
+		return resp.StatusCode == http.StatusOK && srv.Coordinator.RelayReady(relayName)
 	})
 }
 

@@ -1,6 +1,6 @@
 apiVersion: v2
 name: agentd
-description: agentd control plane (agentserver with its web console), data plane relays (agentrelay) and an optional PostgreSQL
+description: agentd control plane (agentserver with web console), HTTP edge (agentedge), and optional PostgreSQL; relays deploy independently via deploy/helm/agentrelay
 type: application
 version: 0.1.0
 # The chart in the repository runs the latest CI images (tag edge); the

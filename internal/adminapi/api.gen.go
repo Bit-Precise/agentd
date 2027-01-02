@@ -51,11 +51,13 @@ func (e AsyncJobCreateRecordType) Valid() bool {
 
 // Defines values for AsyncJobKind.
 const (
-	CertIssueRelay     AsyncJobKind = "cert.issue.relay"
-	CertIssueWorkspace AsyncJobKind = "cert.issue.workspace"
-	DnsDelete          AsyncJobKind = "dns.delete"
-	DnsUpsert          AsyncJobKind = "dns.upsert"
-	MaintenanceGc      AsyncJobKind = "maintenance.gc"
+	CertIssueRelay       AsyncJobKind = "cert.issue.relay"
+	CertIssueWorkspace   AsyncJobKind = "cert.issue.workspace"
+	DnsDelete            AsyncJobKind = "dns.delete"
+	DnsUpsert            AsyncJobKind = "dns.upsert"
+	MaintenanceGc        AsyncJobKind = "maintenance.gc"
+	ProviderVerifyDns    AsyncJobKind = "provider.verify.dns"
+	ProviderVerifyIssuer AsyncJobKind = "provider.verify.issuer"
 )
 
 // Valid indicates whether the value is a known member of the AsyncJobKind enum.
@@ -70,6 +72,10 @@ func (e AsyncJobKind) Valid() bool {
 	case DnsUpsert:
 		return true
 	case MaintenanceGc:
+		return true
+	case ProviderVerifyDns:
+		return true
+	case ProviderVerifyIssuer:
 		return true
 	default:
 		return false
@@ -273,18 +279,17 @@ func (e CertificateIssuerKind) Valid() bool {
 
 // Defines values for CertificateIssuerStatus.
 const (
-	CertificateIssuerStatusActive   CertificateIssuerStatus = "active"
-	CertificateIssuerStatusDeleted  CertificateIssuerStatus = "deleted"
-	CertificateIssuerStatusDisabled CertificateIssuerStatus = "disabled"
-	CertificateIssuerStatusFailed   CertificateIssuerStatus = "failed"
-	CertificateIssuerStatusPending  CertificateIssuerStatus = "pending"
+	CertificateIssuerStatusDeleted   CertificateIssuerStatus = "deleted"
+	CertificateIssuerStatusDisabled  CertificateIssuerStatus = "disabled"
+	CertificateIssuerStatusFailed    CertificateIssuerStatus = "failed"
+	CertificateIssuerStatusPending   CertificateIssuerStatus = "pending"
+	CertificateIssuerStatusReady     CertificateIssuerStatus = "ready"
+	CertificateIssuerStatusVerifying CertificateIssuerStatus = "verifying"
 )
 
 // Valid indicates whether the value is a known member of the CertificateIssuerStatus enum.
 func (e CertificateIssuerStatus) Valid() bool {
 	switch e {
-	case CertificateIssuerStatusActive:
-		return true
 	case CertificateIssuerStatusDeleted:
 		return true
 	case CertificateIssuerStatusDisabled:
@@ -292,6 +297,10 @@ func (e CertificateIssuerStatus) Valid() bool {
 	case CertificateIssuerStatusFailed:
 		return true
 	case CertificateIssuerStatusPending:
+		return true
+	case CertificateIssuerStatusReady:
+		return true
+	case CertificateIssuerStatusVerifying:
 		return true
 	default:
 		return false
@@ -390,18 +399,17 @@ func (e DNSProviderKind) Valid() bool {
 
 // Defines values for DNSProviderStatus.
 const (
-	DNSProviderStatusActive   DNSProviderStatus = "active"
-	DNSProviderStatusDeleted  DNSProviderStatus = "deleted"
-	DNSProviderStatusDisabled DNSProviderStatus = "disabled"
-	DNSProviderStatusFailed   DNSProviderStatus = "failed"
-	DNSProviderStatusPending  DNSProviderStatus = "pending"
+	DNSProviderStatusDeleted   DNSProviderStatus = "deleted"
+	DNSProviderStatusDisabled  DNSProviderStatus = "disabled"
+	DNSProviderStatusFailed    DNSProviderStatus = "failed"
+	DNSProviderStatusPending   DNSProviderStatus = "pending"
+	DNSProviderStatusReady     DNSProviderStatus = "ready"
+	DNSProviderStatusVerifying DNSProviderStatus = "verifying"
 )
 
 // Valid indicates whether the value is a known member of the DNSProviderStatus enum.
 func (e DNSProviderStatus) Valid() bool {
 	switch e {
-	case DNSProviderStatusActive:
-		return true
 	case DNSProviderStatusDeleted:
 		return true
 	case DNSProviderStatusDisabled:
@@ -409,6 +417,10 @@ func (e DNSProviderStatus) Valid() bool {
 	case DNSProviderStatusFailed:
 		return true
 	case DNSProviderStatusPending:
+		return true
+	case DNSProviderStatusReady:
+		return true
+	case DNSProviderStatusVerifying:
 		return true
 	default:
 		return false
@@ -435,18 +447,16 @@ func (e DNSProviderWriteKind) Valid() bool {
 
 // Defines values for DomainStatus.
 const (
-	DomainStatusActive   DomainStatus = "active"
 	DomainStatusDeleted  DomainStatus = "deleted"
 	DomainStatusDisabled DomainStatus = "disabled"
 	DomainStatusFailed   DomainStatus = "failed"
 	DomainStatusPending  DomainStatus = "pending"
+	DomainStatusReady    DomainStatus = "ready"
 )
 
 // Valid indicates whether the value is a known member of the DomainStatus enum.
 func (e DomainStatus) Valid() bool {
 	switch e {
-	case DomainStatusActive:
-		return true
 	case DomainStatusDeleted:
 		return true
 	case DomainStatusDisabled:
@@ -454,6 +464,8 @@ func (e DomainStatus) Valid() bool {
 	case DomainStatusFailed:
 		return true
 	case DomainStatusPending:
+		return true
+	case DomainStatusReady:
 		return true
 	default:
 		return false
@@ -655,6 +667,7 @@ func (e Proto) Valid() bool {
 // Defines values for RelayStatus.
 const (
 	RelayStatusActive      RelayStatus = "active"
+	RelayStatusCertPending RelayStatus = "cert_pending"
 	RelayStatusDeleted     RelayStatus = "deleted"
 	RelayStatusDisabled    RelayStatus = "disabled"
 	RelayStatusDraining    RelayStatus = "draining"
@@ -666,6 +679,8 @@ const (
 func (e RelayStatus) Valid() bool {
 	switch e {
 	case RelayStatusActive:
+		return true
+	case RelayStatusCertPending:
 		return true
 	case RelayStatusDeleted:
 		return true
@@ -1023,11 +1038,17 @@ type AsyncJobCreate struct {
 	Content *string `json:"content,omitempty"`
 
 	// Force 证书任务是否强制重签
-	Force *bool        `json:"force,omitempty"`
-	Kind  AsyncJobKind `json:"kind"`
+	Force *bool `json:"force,omitempty"`
+
+	// IssuerId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	IssuerId *Uuid        `json:"issuer_id,omitempty"`
+	Kind     AsyncJobKind `json:"kind"`
 
 	// Name dns.upsert / dns.delete 完整域名
 	Name *string `json:"name,omitempty"`
+
+	// ProviderId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	ProviderId *Uuid `json:"provider_id,omitempty"`
 
 	// Proxied Cloudflare 是否开启代理
 	Proxied *bool `json:"proxied,omitempty"`
@@ -1201,14 +1222,16 @@ type CertificateIssuer struct {
 	EabHmacKey *string `json:"eab_hmac_key,omitempty"`
 
 	// EabKeyId 写入时提交的 EAB key id，不返回。
-	EabKeyId *string               `json:"eab_key_id,omitempty"`
-	Email    *openapi_types.Email  `json:"email,omitempty"`
-	Id       *Uuid                 `json:"id,omitempty"`
-	Kind     CertificateIssuerKind `json:"kind"`
+	EabKeyId  *string               `json:"eab_key_id,omitempty"`
+	Email     *openapi_types.Email  `json:"email,omitempty"`
+	Id        *Uuid                 `json:"id,omitempty"`
+	Kind      CertificateIssuerKind `json:"kind"`
+	LastError *string               `json:"last_error,omitempty"`
 
 	// Name RFC 1123 label，小写，≤ 63 字符
-	Name   Label                    `json:"name"`
-	Status *CertificateIssuerStatus `json:"status,omitempty"`
+	Name       Label                    `json:"name"`
+	Status     *CertificateIssuerStatus `json:"status,omitempty"`
+	VerifiedAt *time.Time               `json:"verified_at,omitempty"`
 }
 
 // CertificateIssuerKind defines model for CertificateIssuer.Kind.
@@ -1249,10 +1272,12 @@ type DNSProvider struct {
 	Credentials *map[string]string `json:"credentials,omitempty"`
 	Id          *Uuid              `json:"id,omitempty"`
 	Kind        DNSProviderKind    `json:"kind"`
+	LastError   *string            `json:"last_error,omitempty"`
 
 	// Name RFC 1123 label，小写，≤ 63 字符
-	Name   Label              `json:"name"`
-	Status *DNSProviderStatus `json:"status,omitempty"`
+	Name       Label              `json:"name"`
+	Status     *DNSProviderStatus `json:"status,omitempty"`
+	VerifiedAt *time.Time         `json:"verified_at,omitempty"`
 
 	// Zones 该账号允许操作的 DNS zone；域名按最长后缀匹配。
 	Zones []string `json:"zones"`
@@ -1277,7 +1302,7 @@ type DNSProviderWrite struct {
 // DNSProviderWriteKind defines model for DNSProviderWrite.Kind.
 type DNSProviderWriteKind string
 
-// DomainStatus 域名配置状态；pending 表示等待 DNS/证书等准备，active 表示可用，disabled 表示管理员停用。
+// DomainStatus 域名就绪状态；仅当绑定的 DNSProvider=ready（且 zone 覆盖域名）且 CertificateIssuer=ready 时为 ready。
 type DomainStatus string
 
 // Error defines model for Error.
@@ -1513,20 +1538,27 @@ type PublicKey = string
 
 // Relay defines model for Relay.
 type Relay struct {
-	// Connected relay 会话是否在线
+	// Connected relay 控制面会话是否在线
 	Connected      bool       `json:"connected"`
 	ConnectedSince *time.Time `json:"connected_since,omitempty"`
 
+	// Domain relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定
+	Domain string `json:"domain"`
+
 	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
-	Id Uuid `json:"id"`
+	Id        Uuid    `json:"id"`
+	LastError *string `json:"last_error,omitempty"`
 
 	// Name RFC 1123 label，小写，≤ 63 字符
 	Name        Label `json:"name"`
 	NodesOnline *int  `json:"nodes_online,omitempty"`
 
 	// PublicKey ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
-	PublicKey PublicKey   `json:"public_key"`
-	Status    RelayStatus `json:"status"`
+	PublicKey *PublicKey `json:"public_key,omitempty"`
+
+	// Ready relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选
+	Ready  bool        `json:"ready"`
+	Status RelayStatus `json:"status"`
 
 	// Stun host:port
 	Stun *string `json:"stun,omitempty"`
@@ -1573,16 +1605,58 @@ type RelayCert struct {
 
 // RelayCreate defines model for RelayCreate.
 type RelayCreate struct {
-	// Name RFC 1123 label，小写，≤ 63 字符
-	Name Label `json:"name"`
+	// Domain relay 公网域名；必须命中一个 status=ready 的 InstanceDomain
+	Domain string `json:"domain"`
 
-	// PublicKey ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
-	PublicKey PublicKey `json:"public_key"`
-	Stun      *string   `json:"stun,omitempty"`
+	// Name RFC 1123 label，小写，≤ 63 字符
+	Name Label   `json:"name"`
+	Stun *string `json:"stun,omitempty"`
 
 	// Transports 省略则用默认路径 ws /ws、xhttp /x、httpupgrade /up
 	Transports *map[string]string `json:"transports,omitempty"`
-	Url        string             `json:"url"`
+
+	// Ttl 一次性加入令牌有效期，Go duration，默认 24h
+	Ttl *string `json:"ttl,omitempty"`
+}
+
+// RelayCreated defines model for RelayCreated.
+type RelayCreated struct {
+	// Connected relay 控制面会话是否在线
+	Connected      bool       `json:"connected"`
+	ConnectedSince *time.Time `json:"connected_since,omitempty"`
+
+	// Domain relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定
+	Domain string `json:"domain"`
+
+	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	Id Uuid `json:"id"`
+
+	// JoinToken 严格绑定到该 relay 的一次性加入令牌；只返回这一次，传给独立部署的 agentrelay
+	JoinToken string  `json:"join_token"`
+	LastError *string `json:"last_error,omitempty"`
+
+	// Name RFC 1123 label，小写，≤ 63 字符
+	Name        Label `json:"name"`
+	NodesOnline *int  `json:"nodes_online,omitempty"`
+
+	// PublicKey ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
+	PublicKey *PublicKey `json:"public_key,omitempty"`
+
+	// Ready relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选
+	Ready  bool        `json:"ready"`
+	Status RelayStatus `json:"status"`
+
+	// Stun host:port
+	Stun           *string   `json:"stun,omitempty"`
+	TokenExpiresAt time.Time `json:"token_expires_at"`
+
+	// Transports transport 名 → 路径
+	//
+	// Example: {"httpupgrade":"/up","ws":"/ws","xhttp":"/x"}
+	Transports *map[string]string `json:"transports,omitempty"`
+
+	// Url 基础 URL，如 `https://relay-hk.agentsrv.example.com`
+	Url string `json:"url"`
 }
 
 // RelayStatus defines model for RelayStatus.
@@ -1594,8 +1668,14 @@ type RelayToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 
 	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
-	Id     Uuid             `json:"id"`
-	Status RelayTokenStatus `json:"status"`
+	Id Uuid `json:"id"`
+
+	// RelayId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	RelayId *Uuid `json:"relay_id,omitempty"`
+
+	// RelayName RFC 1123 label，小写，≤ 63 字符
+	RelayName Label            `json:"relay_name"`
+	Status    RelayTokenStatus `json:"status"`
 }
 
 // RelayTokenCreate defines model for RelayTokenCreate.
@@ -1610,10 +1690,16 @@ type RelayTokenCreated struct {
 	ExpiresAt time.Time `json:"expires_at"`
 
 	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
-	Id     Uuid             `json:"id"`
-	Status RelayTokenStatus `json:"status"`
+	Id Uuid `json:"id"`
 
-	// Token 令牌明文，只返回这一次；写进 relay 配置的 control.join_token
+	// RelayId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	RelayId *Uuid `json:"relay_id,omitempty"`
+
+	// RelayName RFC 1123 label，小写，≤ 63 字符
+	RelayName Label            `json:"relay_name"`
+	Status    RelayTokenStatus `json:"status"`
+
+	// Token 令牌明文，只返回这一次；写进 agentrelay 配置的 control.join_token_env
 	Token string `json:"token"`
 }
 
@@ -2388,20 +2474,22 @@ type ClientInterface interface {
 	// Corresponds with GET /relays (the `ListRelays` operationId).
 	ListRelays(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RegisterRelayWithBody 注册 relay
+	// RegisterRelayWithBody 创建并预注册 relay
 	//
-	// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-	// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+	// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+	// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+	// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /relays (the `RegisterRelay` operationId).
 	RegisterRelayWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// RegisterRelay 注册 relay
+	// RegisterRelay 创建并预注册 relay
 	//
-	// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-	// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+	// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+	// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+	// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2412,24 +2500,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /relays/tokens (the `ListRelayTokens` operationId).
 	ListRelayTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateRelayTokenWithBody 签发 relay 注册令牌
-	//
-	// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-	//
-	// Takes any type of body and a specified content type.
-	//
-	// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-	CreateRelayTokenWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// CreateRelayToken 签发 relay 注册令牌
-	//
-	// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-	//
-	// Takes a body of the `application/json` content type.
-	//
-	// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-	CreateRelayToken(ctx context.Context, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeRelayToken 作废 relay 注册令牌
 	//
@@ -2454,6 +2524,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /relays/{relayId}/certs (the `ListRelayCerts` operationId).
 	ListRelayCerts(ctx context.Context, relayId RelayId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateRelayTokenWithBody 为指定 relay 重新签发一次性加入令牌
+	//
+	// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+	CreateRelayTokenWithBody(ctx context.Context, relayId RelayId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateRelayToken 为指定 relay 重新签发一次性加入令牌
+	//
+	// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+	CreateRelayToken(ctx context.Context, relayId RelayId, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetServer 服务端信息
 	//
@@ -3253,10 +3341,11 @@ func (c *Client) ListRelays(ctx context.Context, reqEditors ...RequestEditorFn) 
 	return c.Client.Do(req)
 }
 
-// RegisterRelayWithBody 注册 relay
+// RegisterRelayWithBody 创建并预注册 relay
 //
-// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 //
 // Takes any type of body and a specified content type.
 //
@@ -3273,10 +3362,11 @@ func (c *Client) RegisterRelayWithBody(ctx context.Context, contentType string, 
 	return c.Client.Do(req)
 }
 
-// RegisterRelay 注册 relay
+// RegisterRelay 创建并预注册 relay
 //
-// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3298,44 +3388,6 @@ func (c *Client) RegisterRelay(ctx context.Context, body RegisterRelayJSONReques
 // Corresponds with GET /relays/tokens (the `ListRelayTokens` operationId).
 func (c *Client) ListRelayTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListRelayTokensRequest(c.Server)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateRelayTokenWithBody 签发 relay 注册令牌
-//
-// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-//
-// Takes any type of body and a specified content type.
-//
-// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-func (c *Client) CreateRelayTokenWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateRelayTokenRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// CreateRelayToken 签发 relay 注册令牌
-//
-// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-//
-// Takes a body of the `application/json` content type.
-//
-// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-func (c *Client) CreateRelayToken(ctx context.Context, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateRelayTokenRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3400,6 +3452,44 @@ func (c *Client) GetRelay(ctx context.Context, relayId RelayId, reqEditors ...Re
 // Corresponds with GET /relays/{relayId}/certs (the `ListRelayCerts` operationId).
 func (c *Client) ListRelayCerts(ctx context.Context, relayId RelayId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListRelayCertsRequest(c.Server, relayId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateRelayTokenWithBody 为指定 relay 重新签发一次性加入令牌
+//
+// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+func (c *Client) CreateRelayTokenWithBody(ctx context.Context, relayId RelayId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRelayTokenRequestWithBody(c.Server, relayId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateRelayToken 为指定 relay 重新签发一次性加入令牌
+//
+// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+func (c *Client) CreateRelayToken(ctx context.Context, relayId RelayId, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRelayTokenRequest(c.Server, relayId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5132,46 +5222,6 @@ func NewListRelayTokensRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
-// NewCreateRelayTokenRequest calls the generic CreateRelayToken builder with application/json body
-func NewCreateRelayTokenRequest(server string, body CreateRelayTokenJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewCreateRelayTokenRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewCreateRelayTokenRequestWithBody constructs an http.Request for the CreateRelayToken method, with any body, and a specified content type
-func NewCreateRelayTokenRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
-	var err error
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/relays/tokens")
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-
-	req.Header.Add("Content-Type", contentType)
-
-	return req, nil
-}
-
 // NewRevokeRelayTokenRequest constructs an http.Request for the RevokeRelayToken method
 func NewRevokeRelayTokenRequest(server string, tokenId Uuid) (*http.Request, error) {
 	var err error
@@ -5304,6 +5354,53 @@ func NewListRelayCertsRequest(server string, relayId RelayId) (*http.Request, er
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewCreateRelayTokenRequest calls the generic CreateRelayToken builder with application/json body
+func NewCreateRelayTokenRequest(server string, relayId RelayId, body CreateRelayTokenJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateRelayTokenRequestWithBody(server, relayId, "application/json", bodyReader)
+}
+
+// NewCreateRelayTokenRequestWithBody constructs an http.Request for the CreateRelayToken method, with any body, and a specified content type
+func NewCreateRelayTokenRequestWithBody(server string, relayId RelayId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "relayId", relayId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/relays/%s/tokens", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -6291,20 +6388,22 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /relays (the `ListRelays` operationId).
 	ListRelaysWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListRelaysResponse, error)
 
-	// RegisterRelayWithBodyWithResponse 注册 relay
+	// RegisterRelayWithBodyWithResponse 创建并预注册 relay
 	//
-	// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-	// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+	// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+	// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+	// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /relays (the `RegisterRelay` operationId).
 	RegisterRelayWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RegisterRelayResponse, error)
 
-	// RegisterRelayWithResponse 注册 relay
+	// RegisterRelayWithResponse 创建并预注册 relay
 	//
-	// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-	// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+	// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+	// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+	// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -6317,24 +6416,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /relays/tokens (the `ListRelayTokens` operationId).
 	ListRelayTokensWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListRelayTokensResponse, error)
-
-	// CreateRelayTokenWithBodyWithResponse 签发 relay 注册令牌
-	//
-	// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-	//
-	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-	CreateRelayTokenWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error)
-
-	// CreateRelayTokenWithResponse 签发 relay 注册令牌
-	//
-	// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-	//
-	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-	CreateRelayTokenWithResponse(ctx context.Context, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error)
 
 	// RevokeRelayTokenWithResponse 作废 relay 注册令牌
 	//
@@ -6367,6 +6448,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /relays/{relayId}/certs (the `ListRelayCerts` operationId).
 	ListRelayCertsWithResponse(ctx context.Context, relayId RelayId, reqEditors ...RequestEditorFn) (*ListRelayCertsResponse, error)
+
+	// CreateRelayTokenWithBodyWithResponse 为指定 relay 重新签发一次性加入令牌
+	//
+	// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+	CreateRelayTokenWithBodyWithResponse(ctx context.Context, relayId RelayId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error)
+
+	// CreateRelayTokenWithResponse 为指定 relay 重新签发一次性加入令牌
+	//
+	// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+	CreateRelayTokenWithResponse(ctx context.Context, relayId RelayId, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error)
 
 	// GetServerWithResponse 服务端信息
 	//
@@ -8017,7 +8116,7 @@ type RegisterRelayResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
-	JSON201 *Relay
+	JSON201 *RelayCreated
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *BadRequest
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -8025,7 +8124,7 @@ type RegisterRelayResponse struct {
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
-func (r RegisterRelayResponse) GetJSON201() *Relay {
+func (r RegisterRelayResponse) GetJSON201() *RelayCreated {
 	return r.JSON201
 }
 
@@ -8103,47 +8202,6 @@ func (r ListRelayTokensResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListRelayTokensResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type CreateRelayTokenResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-	// JSON201 the response for an HTTP 201 `application/json` response
-	JSON201 *RelayTokenCreated
-}
-
-// GetJSON201 returns the response for an HTTP 201 `application/json` response
-func (r CreateRelayTokenResponse) GetJSON201() *RelayTokenCreated {
-	return r.JSON201
-}
-
-// GetBody returns the raw response body bytes
-func (r CreateRelayTokenResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r CreateRelayTokenResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r CreateRelayTokenResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r CreateRelayTokenResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -8329,6 +8387,54 @@ func (r ListRelayCertsResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListRelayCertsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateRelayTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *RelayTokenCreated
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateRelayTokenResponse) GetJSON201() *RelayTokenCreated {
+	return r.JSON201
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CreateRelayTokenResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateRelayTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateRelayTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateRelayTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateRelayTokenResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -9710,10 +9816,11 @@ func (c *ClientWithResponses) ListRelaysWithResponse(ctx context.Context, reqEdi
 	return ParseListRelaysResponse(rsp)
 }
 
-// RegisterRelayWithBodyWithResponse 注册 relay
+// RegisterRelayWithBodyWithResponse 创建并预注册 relay
 //
-// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9726,10 +9833,11 @@ func (c *ClientWithResponses) RegisterRelayWithBodyWithResponse(ctx context.Cont
 	return ParseRegisterRelayResponse(rsp)
 }
 
-// RegisterRelayWithResponse 注册 relay
+// RegisterRelayWithResponse 创建并预注册 relay
 //
-// 登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。
-// relay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。
+// 按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），
+// 持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。
+// 独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -9753,36 +9861,6 @@ func (c *ClientWithResponses) ListRelayTokensWithResponse(ctx context.Context, r
 		return nil, err
 	}
 	return ParseListRelayTokensResponse(rsp)
-}
-
-// CreateRelayTokenWithBodyWithResponse 签发 relay 注册令牌
-//
-// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-//
-// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-func (c *ClientWithResponses) CreateRelayTokenWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error) {
-	rsp, err := c.CreateRelayTokenWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseCreateRelayTokenResponse(rsp)
-}
-
-// CreateRelayTokenWithResponse 签发 relay 注册令牌
-//
-// relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。.
-//
-// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /relays/tokens (the `CreateRelayToken` operationId).
-func (c *ClientWithResponses) CreateRelayTokenWithResponse(ctx context.Context, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error) {
-	rsp, err := c.CreateRelayToken(ctx, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseCreateRelayTokenResponse(rsp)
 }
 
 // RevokeRelayTokenWithResponse 作废 relay 注册令牌
@@ -9839,6 +9917,36 @@ func (c *ClientWithResponses) ListRelayCertsWithResponse(ctx context.Context, re
 		return nil, err
 	}
 	return ParseListRelayCertsResponse(rsp)
+}
+
+// CreateRelayTokenWithBodyWithResponse 为指定 relay 重新签发一次性加入令牌
+//
+// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+func (c *ClientWithResponses) CreateRelayTokenWithBodyWithResponse(ctx context.Context, relayId RelayId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error) {
+	rsp, err := c.CreateRelayTokenWithBody(ctx, relayId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRelayTokenResponse(rsp)
+}
+
+// CreateRelayTokenWithResponse 为指定 relay 重新签发一次性加入令牌
+//
+// 为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /relays/{relayId}/tokens (the `CreateRelayToken` operationId).
+func (c *ClientWithResponses) CreateRelayTokenWithResponse(ctx context.Context, relayId RelayId, body CreateRelayTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRelayTokenResponse, error) {
+	rsp, err := c.CreateRelayToken(ctx, relayId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRelayTokenResponse(rsp)
 }
 
 // GetServerWithResponse 服务端信息
@@ -11191,7 +11299,7 @@ func ParseRegisterRelayResponse(rsp *http.Response) (*RegisterRelayResponse, err
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest Relay
+		var dest RelayCreated
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -11236,32 +11344,6 @@ func ParseListRelayTokensResponse(rsp *http.Response) (*ListRelayTokensResponse,
 			return nil, err
 		}
 		response.JSON200 = &dest
-
-	}
-
-	return response, nil
-}
-
-// ParseCreateRelayTokenResponse parses an HTTP response from a CreateRelayTokenWithResponse call
-func ParseCreateRelayTokenResponse(rsp *http.Response) (*CreateRelayTokenResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &CreateRelayTokenResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest RelayTokenCreated
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON201 = &dest
 
 	}
 
@@ -11386,6 +11468,39 @@ func ParseListRelayCertsResponse(rsp *http.Response) (*ListRelayCertsResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateRelayTokenResponse parses an HTTP response from a CreateRelayTokenWithResponse call
+func ParseCreateRelayTokenResponse(rsp *http.Response) (*CreateRelayTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateRelayTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest RelayTokenCreated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest NotFound
@@ -12092,15 +12207,12 @@ type ServerInterface interface {
 	// ListRelays 列出 relay
 	// (GET /relays)
 	ListRelays(w http.ResponseWriter, r *http.Request)
-	// RegisterRelay 注册 relay
+	// RegisterRelay 创建并预注册 relay
 	// (POST /relays)
 	RegisterRelay(w http.ResponseWriter, r *http.Request)
 	// ListRelayTokens 列出未使用的 relay 注册令牌
 	// (GET /relays/tokens)
 	ListRelayTokens(w http.ResponseWriter, r *http.Request)
-	// CreateRelayToken 签发 relay 注册令牌
-	// (POST /relays/tokens)
-	CreateRelayToken(w http.ResponseWriter, r *http.Request)
 	// RevokeRelayToken 作废 relay 注册令牌
 	// (DELETE /relays/tokens/{tokenId})
 	RevokeRelayToken(w http.ResponseWriter, r *http.Request, tokenId Uuid)
@@ -12113,6 +12225,9 @@ type ServerInterface interface {
 	// ListRelayCerts 查看该 relay 持有的 relay 证书
 	// (GET /relays/{relayId}/certs)
 	ListRelayCerts(w http.ResponseWriter, r *http.Request, relayId RelayId)
+	// CreateRelayToken 为指定 relay 重新签发一次性加入令牌
+	// (POST /relays/{relayId}/tokens)
+	CreateRelayToken(w http.ResponseWriter, r *http.Request, relayId RelayId)
 	// GetServer 服务端信息
 	// (GET /server)
 	GetServer(w http.ResponseWriter, r *http.Request)
@@ -13053,20 +13168,6 @@ func (siw *ServerInterfaceWrapper) ListRelayTokens(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
-// CreateRelayToken operation middleware
-func (siw *ServerInterfaceWrapper) CreateRelayToken(w http.ResponseWriter, r *http.Request) {
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.CreateRelayToken(w, r)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
 // RevokeRelayToken operation middleware
 func (siw *ServerInterfaceWrapper) RevokeRelayToken(w http.ResponseWriter, r *http.Request) {
 
@@ -13162,6 +13263,32 @@ func (siw *ServerInterfaceWrapper) ListRelayCerts(w http.ResponseWriter, r *http
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.ListRelayCerts(w, r, relayId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateRelayToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateRelayToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "relayId" -------------
+	var relayId RelayId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "relayId", r.PathValue("relayId"), &relayId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "relayId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateRelayToken(w, r, relayId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -13744,8 +13871,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays", wrapper.ListRelays)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/relays", wrapper.RegisterRelay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays/tokens", wrapper.ListRelayTokens)
-	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/relays/tokens", wrapper.CreateRelayToken)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/relays/tokens/{tokenId}", wrapper.RevokeRelayToken)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/relays/{relayId}/tokens", wrapper.CreateRelayToken)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/relays/{relayId}", wrapper.RemoveRelay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays/{relayId}", wrapper.GetRelay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays/{relayId}/certs", wrapper.ListRelayCerts)
@@ -14928,7 +15055,7 @@ type RegisterRelayResponseObject interface {
 	VisitRegisterRelayResponse(w http.ResponseWriter) error
 }
 
-type RegisterRelay201JSONResponse Relay
+type RegisterRelay201JSONResponse RelayCreated
 
 func (response RegisterRelay201JSONResponse) VisitRegisterRelayResponse(w http.ResponseWriter) error {
 
@@ -14987,28 +15114,6 @@ func (response ListRelayTokens200JSONResponse) VisitListRelayTokensResponse(w ht
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(200)
-	_, err := buf.WriteTo(w)
-	return err
-}
-
-type CreateRelayTokenRequestObject struct {
-	Body *CreateRelayTokenJSONRequestBody
-}
-
-type CreateRelayTokenResponseObject interface {
-	VisitCreateRelayTokenResponse(w http.ResponseWriter) error
-}
-
-type CreateRelayToken201JSONResponse RelayTokenCreated
-
-func (response CreateRelayToken201JSONResponse) VisitCreateRelayTokenResponse(w http.ResponseWriter) error {
-
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(response); err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(201)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -15148,6 +15253,43 @@ func (response ListRelayCerts200JSONResponse) VisitListRelayCertsResponse(w http
 type ListRelayCerts404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response ListRelayCerts404JSONResponse) VisitListRelayCertsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateRelayTokenRequestObject struct {
+	RelayId RelayId `json:"relayId"`
+	Body    *CreateRelayTokenJSONRequestBody
+}
+
+type CreateRelayTokenResponseObject interface {
+	VisitCreateRelayTokenResponse(w http.ResponseWriter) error
+}
+
+type CreateRelayToken201JSONResponse RelayTokenCreated
+
+func (response CreateRelayToken201JSONResponse) VisitCreateRelayTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateRelayToken404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateRelayToken404JSONResponse) VisitCreateRelayTokenResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -15953,15 +16095,12 @@ type StrictServerInterface interface {
 	// ListRelays 列出 relay
 	// (GET /relays)
 	ListRelays(ctx context.Context, request ListRelaysRequestObject) (ListRelaysResponseObject, error)
-	// RegisterRelay 注册 relay
+	// RegisterRelay 创建并预注册 relay
 	// (POST /relays)
 	RegisterRelay(ctx context.Context, request RegisterRelayRequestObject) (RegisterRelayResponseObject, error)
 	// ListRelayTokens 列出未使用的 relay 注册令牌
 	// (GET /relays/tokens)
 	ListRelayTokens(ctx context.Context, request ListRelayTokensRequestObject) (ListRelayTokensResponseObject, error)
-	// CreateRelayToken 签发 relay 注册令牌
-	// (POST /relays/tokens)
-	CreateRelayToken(ctx context.Context, request CreateRelayTokenRequestObject) (CreateRelayTokenResponseObject, error)
 	// RevokeRelayToken 作废 relay 注册令牌
 	// (DELETE /relays/tokens/{tokenId})
 	RevokeRelayToken(ctx context.Context, request RevokeRelayTokenRequestObject) (RevokeRelayTokenResponseObject, error)
@@ -15974,6 +16113,9 @@ type StrictServerInterface interface {
 	// ListRelayCerts 查看该 relay 持有的 relay 证书
 	// (GET /relays/{relayId}/certs)
 	ListRelayCerts(ctx context.Context, request ListRelayCertsRequestObject) (ListRelayCertsResponseObject, error)
+	// CreateRelayToken 为指定 relay 重新签发一次性加入令牌
+	// (POST /relays/{relayId}/tokens)
+	CreateRelayToken(ctx context.Context, request CreateRelayTokenRequestObject) (CreateRelayTokenResponseObject, error)
 	// GetServer 服务端信息
 	// (GET /server)
 	GetServer(ctx context.Context, request GetServerRequestObject) (GetServerResponseObject, error)
@@ -16947,40 +17089,6 @@ func (sh *strictHandler) ListRelayTokens(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-// CreateRelayToken operation middleware
-func (sh *strictHandler) CreateRelayToken(w http.ResponseWriter, r *http.Request) {
-	var request CreateRelayTokenRequestObject
-
-	var body CreateRelayTokenJSONRequestBody
-	if err := runtime.BindJSONBody(r, &body); err != nil {
-		if !errors.Is(err, io.EOF) {
-			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
-			return
-		}
-	} else {
-		request.Body = &body
-	}
-
-	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
-		return sh.ssi.CreateRelayToken(ctx, request.(CreateRelayTokenRequestObject))
-	}
-	for _, middleware := range sh.middlewares {
-		handler = middleware(handler, "CreateRelayToken")
-	}
-
-	response, err := handler(r.Context(), w, r, request)
-
-	if err != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, err)
-	} else if validResponse, ok := response.(CreateRelayTokenResponseObject); ok {
-		if err := validResponse.VisitCreateRelayTokenResponse(w); err != nil {
-			sh.options.ResponseErrorHandlerFunc(w, r, err)
-		}
-	} else if response != nil {
-		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
-	}
-}
-
 // RevokeRelayToken operation middleware
 func (sh *strictHandler) RevokeRelayToken(w http.ResponseWriter, r *http.Request, tokenId Uuid) {
 	var request RevokeRelayTokenRequestObject
@@ -17078,6 +17186,42 @@ func (sh *strictHandler) ListRelayCerts(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ListRelayCertsResponseObject); ok {
 		if err := validResponse.VisitListRelayCertsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateRelayToken operation middleware
+func (sh *strictHandler) CreateRelayToken(w http.ResponseWriter, r *http.Request, relayId RelayId) {
+	var request CreateRelayTokenRequestObject
+
+	request.RelayId = relayId
+
+	var body CreateRelayTokenJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateRelayToken(ctx, request.(CreateRelayTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateRelayToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateRelayTokenResponseObject); ok {
+		if err := validResponse.VisitCreateRelayTokenResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -17558,265 +17702,272 @@ func (sh *strictHandler) RemoveWorkspaceMember(w http.ResponseWriter, r *http.Re
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"o0nyxCZE7hh+xl8zGtSB+/8HAA==",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

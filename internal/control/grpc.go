@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -165,18 +164,19 @@ func extractBearer(ctx context.Context) string {
 	return ""
 }
 
-func (g *ControlGRPC) checkBootstrapToken(ctx context.Context, tok string) bool {
-	if tok == "" {
-		return false
-	}
-	if g.C.bootstrap != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(g.C.bootstrap)) == 1 {
-		return true
-	}
-	return g.C.st.ConsumeRelayToken(ctx, store.HashToken(tok)) == nil
+func (g *ControlGRPC) checkEdgeBootstrapToken(tok string) bool {
+	return tok != "" && g.C.bootstrap != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(g.C.bootstrap)) == 1
 }
 
 // Enroll implements K8s kubelet-style Bootstrap Token -> ML-DSA-65 CSR
 // enrollment and seamless credential rotation.
+//
+//   - Relays enroll with a one-time relay_token strictly bound to a pre-registered
+//     relay (created via POST /api/v1/admin/relays after domain readiness check).
+//     agentserver atomically consumes the token, binds the relay's generated
+//     ML-DSA-65 public key, and returns authoritative relay_name/relay_domain/relay_url.
+//   - Edges (stateless control-plane sibling replicas) enroll with the cluster
+//     bootstrap token or rotate with their existing ML-DSA-65 SPIFFE credential.
 func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.EnrollResponse, error) {
 	var kindStr string
 	switch req.Kind {
@@ -187,83 +187,139 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 	default:
 		return nil, status.Error(codes.InvalidArgument, "component kind must be relay or edge")
 	}
-	if !identity.ValidLabel(req.Name) {
-		return nil, status.Errorf(codes.InvalidArgument, "invalid component name %q", req.Name)
-	}
 	if _, err := identity.ParsePublicKey(req.DataPublicKey); err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "data_public_key must be a valid ML-DSA-65 public key: %v", err)
 	}
 
-	// Authenticate via either existing valid workload credential (rotation) or
-	// Bootstrap Token (first enrollment / re-bootstrap), or pre-registered relay key.
-	authenticated := false
-	if p, err := g.authenticate(ctx); err == nil {
-		if p.Kind != kindStr || p.Name != req.Name {
-			return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll %s/%s", p.SPIFFEID, kindStr, req.Name)
-		}
-		authenticated = true
-	}
-	if !authenticated {
-		if g.checkBootstrapToken(ctx, extractBearer(ctx)) {
-			authenticated = true
-		} else if kindStr == "relay" {
-			// Allow pre-registered relay public key registered via Admin API.
-			if r, err := g.C.st.GetRelayByKey(ctx, req.DataPublicKey); err == nil && r.Name == req.Name {
-				authenticated = true
-			}
-		}
-	}
-	if !authenticated {
-		return nil, status.Error(codes.Unauthenticated, "valid bootstrap token or existing ML-DSA-65 workload credential required")
-	}
+	name := strings.TrimSpace(req.Name)
+	var relayRec store.Relay
 
-	// Register or refresh component record in PostgreSQL.
 	switch kindStr {
 	case "relay":
-		reg := req.GetRelay()
-		if reg == nil {
-			return nil, status.Error(codes.InvalidArgument, "relay registration payload required")
-		}
-		if u, err := url.Parse(reg.Url); err != nil || u.Scheme != "https" || u.Host == "" {
-			return nil, status.Error(codes.InvalidArgument, "relay.url must be an https URL")
-		}
-		if existing, err := g.C.st.GetRelay(ctx, req.Name); err == nil {
-			if string(existing.PublicKey) != string(req.DataPublicKey) {
-				return nil, status.Errorf(codes.AlreadyExists, "relay %q is registered with a different public key", req.Name)
+		authenticated := false
+		// 1. Existing valid SPIFFE credential (seamless rotation).
+		if p, err := g.authenticate(ctx); err == nil {
+			if p.Kind != "relay" {
+				return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll relay", p.SPIFFEID)
 			}
-			_ = g.C.st.UpsertRelayByKey(ctx, store.Relay{Name: req.Name, PublicKey: req.DataPublicKey, URL: reg.Url, Transports: reg.Transports, STUN: reg.Stun})
+			if name != "" && p.Name != name {
+				return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll relay/%s", p.SPIFFEID, name)
+			}
+			name = p.Name
+			r, err := g.C.st.GetRelay(ctx, name)
+			if err != nil {
+				return nil, status.Errorf(codes.NotFound, "relay %q not found", name)
+			}
+			relayRec = r
+			authenticated = true
+		}
+		// 2. Bound one-time relay join token (from POST /api/v1/admin/relays or /relays/{id}/tokens).
+		if !authenticated {
+			if bearer := extractBearer(ctx); bearer != "" {
+				boundName, err := g.C.st.ConsumeRelayToken(ctx, store.HashToken(bearer))
+				if err == nil {
+					if name != "" && name != boundName {
+						return nil, status.Errorf(codes.PermissionDenied, "join token is bound to relay %q, not %q", boundName, name)
+					}
+					name = boundName
+					r, rerr := g.C.st.GetRelay(ctx, name)
+					if rerr != nil {
+						return nil, status.Errorf(codes.NotFound, "bound relay %q not found", name)
+					}
+					relayRec = r
+					authenticated = true
+				}
+			}
+		}
+		// 3. Reconnect with already-bound ML-DSA-65 public key (e.g. pod restart
+		//    keeping its persistent relay.key Secret without needing a new join token).
+		if !authenticated {
+			if r, err := g.C.st.GetRelayByKey(ctx, req.DataPublicKey); err == nil {
+				if name == "" || r.Name == name {
+					name = r.Name
+					relayRec = r
+					authenticated = true
+				}
+			}
+		}
+		if !authenticated {
+			return nil, status.Error(codes.Unauthenticated, "valid bound relay join token or existing ML-DSA-65 workload credential required")
+		}
+
+		// Re-check that the relay's bound domain is still ready before issuing credentials
+		// (only skip if already bound and active to avoid breaking rotation during transient DNS outage).
+		domain := relayRec.Domain
+		if domain == "" {
+			domain = RelayHost(relayRec.URL)
+		}
+		if len(relayRec.PublicKey) == 0 && g.C.certs != nil {
+			if err := g.C.certs.ValidateDomainReady(ctx, domain); err != nil {
+				return nil, status.Errorf(codes.FailedPrecondition, "relay domain %q is not ready: %v", domain, err)
+			}
+		}
+
+		// Bind ML-DSA-65 public key onto the pre-registered relay record (status -> cert_pending).
+		var transports map[string]string
+		var stun string
+		if reg := req.GetRelay(); reg != nil {
+			transports = reg.Transports
+			stun = reg.Stun
+		}
+		if bound, err := g.C.st.BindRelayKey(ctx, name, req.DataPublicKey, transports, stun); err != nil {
+			return nil, status.Errorf(codes.AlreadyExists, "bind relay key: %v", err)
 		} else {
-			if err := g.C.st.CreateRelay(ctx, store.Relay{Name: req.Name, PublicKey: req.DataPublicKey, URL: reg.Url, Transports: reg.Transports, STUN: reg.Stun}); err != nil {
-				return nil, status.Errorf(codes.AlreadyExists, "register relay: %v", err)
-			}
-			g.C.log.Info("relay enrolled", "relay", req.Name, "url", reg.Url)
+			relayRec = bound
 		}
-		_ = g.C.st.TouchRelay(ctx, req.Name)
-		_ = g.C.st.RenewComponentLease(ctx, "relay", req.Name, defaultLeaseTTL)
+		_ = g.C.st.TouchRelay(ctx, name)
+		_ = g.C.st.RenewComponentLease(ctx, "relay", name, defaultLeaseTTL, false)
+		g.C.log.Info("relay enrolled", "relay", name, "domain", relayRec.Domain, "url", relayRec.URL)
 		if g.C.certs != nil {
-			if r, err := g.C.st.GetRelay(ctx, req.Name); err == nil {
-				g.C.certs.EnsureRelay(ctx, r, false)
-			}
+			g.C.certs.EnsureRelay(ctx, relayRec, false)
 		}
+
 	case "edge":
+		if !identity.ValidLabel(name) {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid component name %q", name)
+		}
+		authenticated := false
+		if p, err := g.authenticate(ctx); err == nil {
+			if p.Kind != "edge" || p.Name != name {
+				return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll edge/%s", p.SPIFFEID, name)
+			}
+			authenticated = true
+		}
+		if !authenticated && g.checkEdgeBootstrapToken(extractBearer(ctx)) {
+			authenticated = true
+		}
+		if !authenticated {
+			return nil, status.Error(codes.Unauthenticated, "valid bootstrap token or existing ML-DSA-65 workload credential required")
+		}
 		internalURL := ""
 		if er := req.GetEdge(); er != nil {
 			internalURL = er.InternalUrl
 		}
-		if err := g.C.st.UpsertEdge(ctx, store.Edge{Name: req.Name, PublicKey: req.DataPublicKey, InternalURL: internalURL}); err != nil {
+		if err := g.C.st.UpsertEdge(ctx, store.Edge{Name: name, PublicKey: req.DataPublicKey, InternalURL: internalURL}); err != nil {
 			return nil, status.Errorf(codes.Internal, "register edge: %v", err)
 		}
-		_ = g.C.st.RenewComponentLease(ctx, "edge", req.Name, defaultLeaseTTL)
-		g.C.log.Info("edge enrolled", "edge", req.Name, "internal_url", internalURL)
+		_ = g.C.st.RenewComponentLease(ctx, "edge", name, defaultLeaseTTL, true)
+		g.C.log.Info("edge enrolled", "edge", name, "internal_url", internalURL)
 	}
 
 	// Sign ML-DSA-65 CSR and optionally issue short-lived bearer token.
 	resp := &pb.EnrollResponse{
-		SpiffeId:  pqc.SPIFFEID(g.CA.Domain, kindStr, req.Name),
+		SpiffeId:  pqc.SPIFFEID(g.CA.Domain, kindStr, name),
 		CaCertPem: g.CA.CertPEM,
 	}
+	if kindStr == "relay" {
+		resp.RelayName = relayRec.Name
+		resp.RelayDomain = relayRec.Domain
+		if resp.RelayDomain == "" {
+			resp.RelayDomain = RelayHost(relayRec.URL)
+		}
+		resp.RelayUrl = relayRec.URL
+	}
 	if len(req.CsrDer) > 0 {
-		certPEM, spiffe, exp, err := g.CA.SignWorkloadCSR(req.CsrDer, kindStr, req.Name, g.CertTTL)
+		certPEM, spiffe, exp, err := g.CA.SignWorkloadCSR(req.CsrDer, kindStr, name, g.CertTTL)
 		if err != nil {
 			return nil, status.Errorf(codes.InvalidArgument, "sign ML-DSA-65 CSR: %v", err)
 		}
@@ -272,7 +328,7 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 		resp.CertExpiresAt = uint64(exp.Unix())
 	}
 	if req.IssueBearer || len(req.CsrDer) == 0 {
-		tok, exp, err := g.CA.IssueBearerToken(kindStr, req.Name, g.BearerTTL)
+		tok, exp, err := g.CA.IssueBearerToken(kindStr, name, g.BearerTTL)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "issue bearer token: %v", err)
 		}
@@ -359,12 +415,27 @@ func (g *ControlGRPC) RenewLease(ctx context.Context, req *pb.LeaseRequest) (*pb
 	if ttl > maxLeaseTTL {
 		ttl = maxLeaseTTL
 	}
-	if err := g.C.st.RenewComponentLease(ctx, p.Kind, p.Name, ttl); err != nil {
+	ready := req.Ready
+	if p.Kind == "edge" {
+		ready = true
+	}
+	prevReady := false
+	if p.Kind == "relay" {
+		prevReady = g.C.RelayReady(p.Name)
+	}
+	if err := g.C.st.RenewComponentLease(ctx, p.Kind, p.Name, ttl, ready); err != nil {
 		return nil, status.Errorf(codes.Internal, "renew lease: %v", err)
 	}
 	if p.Kind == "relay" {
 		_ = g.C.st.TouchRelay(ctx, p.Name)
+		_ = g.C.st.SetRelayReady(ctx, p.Name, ready)
 		g.C.ApplyRelayLease(ctx, p.Name, ttl, req.FullSync, req.OnlineNodes, req.NewlyOnline, req.NewlyOffline)
+		if prevReady != ready {
+			go g.C.BroadcastRoster(context.Background())
+			if ready {
+				go g.C.NotifyAllWorkspacesChanged(context.Background())
+			}
+		}
 	}
 	return &pb.LeaseResponse{
 		ServerTime:        uint64(time.Now().Unix()),

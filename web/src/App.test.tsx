@@ -21,8 +21,8 @@ const fixtures: Record<string, unknown> = {
   "GET /api/v1/admin/status": { workspaces: 1, nodes_total: 2, nodes_online: 1, relays_registered: 1, relays_connected: 1, certs_pending: 0, uptime_seconds: 3700 },
   "GET /api/v1/admin/workspaces": [{ name: "home", base_domain: "home.agentsrv.test", relay: "relay-1", public_key: key, created_at: "2026-11-09T10:00:00Z", members: 2, cert: { state: "ready", domain: "*.home.agentsrv.test", workspace: "home" } }],
   "GET /api/v1/admin/workspaces/home/members": [{ subject: "corp|alice", role: "owner", created_at: "2026-11-09T10:00:00Z", updated_at: "2026-11-09T10:00:00Z" }],
-  "GET /api/v1/admin/relays": [{ name: "relay-1", url: "https://relay-1.agentsrv.test", public_key: key, connected: true }],
-  "GET /api/v1/admin/relays/tokens": [{ id: "rt1", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
+  "GET /api/v1/admin/relays": [{ id: "rel1", name: "relay-1", domain: "relay-1.agentsrv.test", url: "https://relay-1.agentsrv.test", public_key: key, status: "active", connected: true, ready: true }],
+  "GET /api/v1/admin/relays/tokens": [{ id: "rt1", relay_name: "relay-1", status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
 
   // Workspace user API (/api/v1/workspaces/*)
   "GET /api/v1/workspaces": [{ id: wsID, name: "home", domain_id: "22222222-2222-4222-8222-222222222222", base_domain: "home.agentsrv.test", public_key: key, status: "active", created_at: "2026-11-09T10:00:00Z" }],

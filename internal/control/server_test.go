@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"agentd/internal/adminapi"
-	"agentd/internal/identity"
 	"agentd/internal/pgtest"
 	"agentd/internal/store"
 	"agentd/internal/userapi"
@@ -65,7 +64,7 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 }
 
 func TestServerAdminAndWellKnown(t *testing.T) {
-	srv, cl := startServer(t)
+	srv, cl := startServer(t, "dns_providers: {dev: {provider: selfsigned, zones: [agentsrv.test]}}")
 	ctx := context.Background()
 
 	// Without the token the API refuses.
@@ -78,10 +77,22 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 		t.Fatalf("no token: %d", resp.StatusCode)
 	}
 
-	relayKey, _ := identity.GenerateKey()
-	r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-hk", PublicKey: identity.EncodeKey(identity.Public(relayKey)), Url: "https://relay-hk.agentsrv.test"})
-	if err != nil || r.JSON201 == nil {
+	// Registering a relay on an unconfigured domain is rejected with 409 DOMAIN_NOT_READY.
+	if badR, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-bad", Domain: "relay-bad.unknown.test"}); err != nil || badR.StatusCode() != http.StatusConflict || badR.JSON409 == nil || badR.JSON409.Error.Code != "DOMAIN_NOT_READY" {
+		t.Fatalf("relay on unready domain should return 409 DOMAIN_NOT_READY, got: %v %d %s", err, badR.StatusCode(), badR.Body)
+	}
+
+	r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-hk", Domain: "relay-hk.agentsrv.test"})
+	if err != nil || r.JSON201 == nil || r.JSON201.JoinToken == "" {
 		t.Fatalf("register relay: %v %s", err, r.Body)
+	}
+	if r.JSON201.Status != adminapi.RelayStatusRegistering || r.JSON201.Ready {
+		t.Fatalf("newly pre-registered relay should be registering & not ready, got %+v", r.JSON201)
+	}
+	// Re-issuing a bound join token for that relay works via POST /relays/{relayId}/tokens.
+	rt, err := cl.CreateRelayTokenWithResponse(ctx, r.JSON201.Id, adminapi.RelayTokenCreate{})
+	if err != nil || rt.JSON201 == nil || rt.JSON201.Token == "" || rt.JSON201.RelayName != "relay-hk" {
+		t.Fatalf("create relay token: %v %s", err, rt.Body)
 	}
 	w, err := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "home"})
 	if err != nil || w.JSON201 == nil {
@@ -138,7 +149,7 @@ func TestServerAdminAndWellKnown(t *testing.T) {
 }
 
 func TestInstanceAndWorkspaceRBACResources(t *testing.T) {
-	_, cl := startServer(t)
+	_, cl := startServer(t, "dns_providers: {dev: {provider: selfsigned, zones: [agentsrv.test, control.test]}}")
 	ctx := context.Background()
 
 	inst, err := cl.GetInstanceWithResponse(ctx)
@@ -148,8 +159,7 @@ func TestInstanceAndWorkspaceRBACResources(t *testing.T) {
 	if inst.JSON200.Rbac == nil || len(inst.JSON200.Rbac.WorkspaceRoles) != 3 {
 		t.Fatalf("rbac vocabulary missing: %+v", inst.JSON200.Rbac)
 	}
-	key, _ := identity.GenerateKey()
-	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay", PublicKey: identity.EncodeKey(identity.Public(key)), Url: "https://relay.control.test"}); err != nil || r.JSON201 == nil {
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay", Domain: "relay.control.test"}); err != nil || r.JSON201 == nil || r.JSON201.JoinToken == "" {
 		t.Fatalf("register relay: %v %s", err, r.Body)
 	}
 	if r, err := cl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "home"}); err != nil || r.JSON201 == nil || r.JSON201.BaseDomain != "home.agentsrv.test" {
@@ -250,9 +260,8 @@ func TestCreateWorkspaceDoesNotPinRelay(t *testing.T) {
 func TestWorkspaceCertificateIssuerFollowsTheDomain(t *testing.T) {
 	_, cl := startServer(t, "dns_providers: {lab: {provider: selfsigned, zones: [lab.test]}}")
 	ctx := context.Background()
-	relayKey, _ := identity.GenerateKey()
-	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-1", PublicKey: identity.EncodeKey(identity.Public(relayKey)), Url: "https://relay-1.agentsrv.test"}); err != nil || r.JSON201 == nil {
-		t.Fatalf("register relay: %v", err)
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-1", Domain: "relay-1.lab.test"}); err != nil || r.JSON201 == nil {
+		t.Fatalf("register relay: %v %s", err, r.Body)
 	}
 	for _, tc := range []struct{ name, base, want string }{
 		{"home", "", "selfsigned"},

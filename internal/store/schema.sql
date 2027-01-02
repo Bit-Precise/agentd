@@ -5,7 +5,9 @@ CREATE TABLE IF NOT EXISTS server_state (id int PRIMARY KEY CHECK (id = 1), priv
 CREATE TABLE IF NOT EXISTS control_ca (id int PRIMARY KEY CHECK (id = 1), cert_pem bytea NOT NULL, key_seed bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS ca (id int PRIMARY KEY CHECK (id = 1), cert_pem bytea NOT NULL, key_pem bytea NOT NULL);
 CREATE TABLE IF NOT EXISTS relays (
-    name text PRIMARY KEY, public_key bytea NOT NULL UNIQUE, url text NOT NULL,
+    name text PRIMARY KEY, public_key bytea UNIQUE, domain text NOT NULL DEFAULT '', url text NOT NULL,
+    status text NOT NULL DEFAULT 'registering' CHECK (status IN ('registering', 'cert_pending', 'active', 'draining', 'disabled', 'failed', 'deleted')),
+    ready boolean NOT NULL DEFAULT false, last_error text NOT NULL DEFAULT '',
     transports jsonb NOT NULL DEFAULT '{}', stun text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now(), last_seen timestamptz
 );
@@ -16,6 +18,7 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE TABLE IF NOT EXISTS component_leases (
     kind text NOT NULL CHECK (kind IN ('relay', 'edge')),
     name text NOT NULL,
+    ready boolean NOT NULL DEFAULT false,
     expires_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, name)
@@ -39,9 +42,11 @@ CREATE TABLE IF NOT EXISTS control_events (
 );
 CREATE INDEX IF NOT EXISTS control_events_created_idx ON control_events (created_at);
 CREATE TABLE IF NOT EXISTS relay_tokens (
-    id text PRIMARY KEY, token_hash bytea NOT NULL UNIQUE, expires_at timestamptz NOT NULL,
+    id text PRIMARY KEY, relay_name text NOT NULL REFERENCES relays(name) ON DELETE CASCADE,
+    token_hash bytea NOT NULL UNIQUE, expires_at timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(), used_at timestamptz
 );
+CREATE INDEX IF NOT EXISTS relay_tokens_relay_idx ON relay_tokens (relay_name);
 CREATE TABLE IF NOT EXISTS workspaces (
     name text PRIMARY KEY, base_domain text NOT NULL UNIQUE, private_key bytea NOT NULL,
     public_key bytea NOT NULL UNIQUE, relay text REFERENCES relays(name),

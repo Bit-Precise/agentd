@@ -95,6 +95,21 @@ func NewHub(name string, key identity.PrivateKey, backend *Backend, dialOpts tra
 	return h
 }
 
+func (h *Hub) SetName(name string) {
+	if name == "" {
+		return
+	}
+	h.rmu.Lock()
+	h.name = name
+	delete(h.peerRelays, name)
+	for k, rp := range h.peerRelayKeys {
+		if rp.Name == name {
+			delete(h.peerRelayKeys, k)
+		}
+	}
+	h.rmu.Unlock()
+}
+
 func (h *Hub) applyRoster(r *pb.RosterUpdate) {
 	if r == nil {
 		return

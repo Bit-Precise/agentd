@@ -46,7 +46,7 @@ export const meta: Meta = {
               "type": "string",
               "enum": [
                 "pending",
-                "active",
+                "ready",
                 "disabled",
                 "failed",
                 "deleted"
@@ -155,7 +155,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "ready",
               "disabled",
               "failed",
               "deleted"
@@ -234,7 +234,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "ready",
               "disabled",
               "failed",
               "deleted"
@@ -344,7 +344,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "ready",
               "disabled",
               "failed",
               "deleted"
@@ -458,12 +458,22 @@ export const meta: Meta = {
               "type": "string",
               "enum": [
                 "pending",
-                "active",
+                "verifying",
+                "ready",
                 "disabled",
                 "failed",
                 "deleted"
               ],
               "$name": "DNSProviderStatus"
+            },
+            "last_error": {
+              "type": "string",
+              "readOnly": true
+            },
+            "verified_at": {
+              "type": "string",
+              "format": "date-time",
+              "readOnly": true
             }
           },
           "$name": "DNSProvider"
@@ -570,12 +580,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "DNSProviderStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "DNSProvider"
@@ -644,12 +664,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "DNSProviderStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "DNSProvider"
@@ -757,12 +787,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "DNSProviderStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "DNSProvider"
@@ -863,12 +903,22 @@ export const meta: Meta = {
               "type": "string",
               "enum": [
                 "pending",
-                "active",
+                "verifying",
+                "ready",
                 "disabled",
                 "failed",
                 "deleted"
               ],
               "$name": "CertificateIssuerStatus"
+            },
+            "last_error": {
+              "type": "string",
+              "readOnly": true
+            },
+            "verified_at": {
+              "type": "string",
+              "format": "date-time",
+              "readOnly": true
             }
           },
           "$name": "CertificateIssuer"
@@ -995,12 +1045,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "CertificateIssuerStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "CertificateIssuer"
@@ -1088,12 +1148,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "CertificateIssuerStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "CertificateIssuer"
@@ -1221,12 +1291,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "CertificateIssuerStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "CertificateIssuer"
@@ -2338,6 +2418,8 @@ export const meta: Meta = {
             "kind": {
               "type": "string",
               "enum": [
+                "provider.verify.dns",
+                "provider.verify.issuer",
                 "cert.issue.workspace",
                 "cert.issue.relay",
                 "dns.upsert",
@@ -2438,6 +2520,8 @@ export const meta: Meta = {
           "kind": {
             "type": "string",
             "enum": [
+              "provider.verify.dns",
+              "provider.verify.issuer",
               "cert.issue.workspace",
               "cert.issue.relay",
               "dns.upsert",
@@ -2445,6 +2529,20 @@ export const meta: Meta = {
               "maintenance.gc"
             ],
             "$name": "AsyncJobKind"
+          },
+          "provider_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "provider.verify.dns 目标 DNSProvider ID",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "issuer_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "provider.verify.issuer 目标 CertificateIssuer ID",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
           },
           "workspace": {
             "type": "string",
@@ -2526,6 +2624,8 @@ export const meta: Meta = {
           "kind": {
             "type": "string",
             "enum": [
+              "provider.verify.dns",
+              "provider.verify.issuer",
               "cert.issue.workspace",
               "cert.issue.relay",
               "dns.upsert",
@@ -2644,6 +2744,8 @@ export const meta: Meta = {
           "kind": {
             "type": "string",
             "enum": [
+              "provider.verify.dns",
+              "provider.verify.issuer",
               "cert.issue.workspace",
               "cert.issue.relay",
               "dns.upsert",
@@ -2762,6 +2864,8 @@ export const meta: Meta = {
           "kind": {
             "type": "string",
             "enum": [
+              "provider.verify.dns",
+              "provider.verify.issuer",
               "cert.issue.workspace",
               "cert.issue.relay",
               "dns.upsert",
@@ -2922,7 +3026,7 @@ export const meta: Meta = {
                   "type": "string",
                   "enum": [
                     "pending",
-                    "active",
+                    "ready",
                     "disabled",
                     "failed",
                     "deleted"
@@ -3941,10 +4045,11 @@ export const meta: Meta = {
           "required": [
             "id",
             "name",
-            "public_key",
+            "domain",
             "url",
             "status",
-            "connected"
+            "connected",
+            "ready"
           ],
           "properties": {
             "id": {
@@ -3958,6 +4063,7 @@ export const meta: Meta = {
               "type": "string",
               "enum": [
                 "registering",
+                "cert_pending",
                 "active",
                 "draining",
                 "disabled",
@@ -3971,6 +4077,11 @@ export const meta: Meta = {
               "description": "RFC 1123 label，小写，≤ 63 字符",
               "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
               "$name": "Label"
+            },
+            "domain": {
+              "type": "string",
+              "format": "hostname",
+              "description": "relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定"
             },
             "public_key": {
               "type": "string",
@@ -4000,7 +4111,15 @@ export const meta: Meta = {
             },
             "connected": {
               "type": "boolean",
-              "description": "relay 会话是否在线"
+              "description": "relay 控制面会话是否在线"
+            },
+            "ready": {
+              "type": "boolean",
+              "description": "relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选"
+            },
+            "last_error": {
+              "type": "string",
+              "readOnly": true
             },
             "connected_since": {
               "type": "string",
@@ -4019,16 +4138,15 @@ export const meta: Meta = {
       "method": "POST",
       "path": "/relays",
       "tag": "relays",
-      "summary": "注册 relay",
-      "description": "登记 relay 的公钥、transport 端点与 STUN 地址；之后该 relay 用这把密钥建立 relay 会话。\nrelay 证书按需由 workspace 密钥签发；agentd 选择 relay 后，relay 通过控制会话取得对应证书。\n",
+      "summary": "创建并预注册 relay",
+      "description": "按域名预注册一台独立部署的 relay：校验目标 `domain` 匹配一个 `status=ready` 的 `InstanceDomain`（否则拒绝返回 409 `DOMAIN_NOT_READY`），\n持久化 relay 记录（初始状态 `registering`）、签发严格绑定到该 relay 的一次性 `join_token`，并立即入队公网 TLS 证书签发任务。\n独立部署的 `agentrelay` 携带该 `join_token` 调用控制面 `Enroll` 绑定本地 ML-DSA-65 公钥并获取权威域名、配置与下发证书，通过 `/readyz` 自检后进入 `active` + `ready=true`。\n",
       "pathParams": [],
       "query": [],
       "body": {
         "type": "object",
         "required": [
           "name",
-          "public_key",
-          "url"
+          "domain"
         ],
         "properties": {
           "name": {
@@ -4037,14 +4155,10 @@ export const meta: Meta = {
             "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
             "$name": "Label"
           },
-          "public_key": {
+          "domain": {
             "type": "string",
-            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
-            "pattern": "^[A-Za-z0-9_-]{2603}$",
-            "$name": "PublicKey"
-          },
-          "url": {
-            "type": "string"
+            "format": "hostname",
+            "description": "relay 公网域名；必须命中一个 status=ready 的 InstanceDomain"
           },
           "transports": {
             "type": "object",
@@ -4055,6 +4169,10 @@ export const meta: Meta = {
           },
           "stun": {
             "type": "string"
+          },
+          "ttl": {
+            "type": "string",
+            "description": "一次性加入令牌有效期，Go duration，默认 24h"
           }
         },
         "$name": "RelayCreate"
@@ -4062,14 +4180,6 @@ export const meta: Meta = {
       "bodyRequired": true,
       "response": {
         "type": "object",
-        "required": [
-          "id",
-          "name",
-          "public_key",
-          "url",
-          "status",
-          "connected"
-        ],
         "properties": {
           "id": {
             "type": "string",
@@ -4082,6 +4192,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "registering",
+              "cert_pending",
               "active",
               "draining",
               "disabled",
@@ -4095,6 +4206,11 @@ export const meta: Meta = {
             "description": "RFC 1123 label，小写，≤ 63 字符",
             "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
             "$name": "Label"
+          },
+          "domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定"
           },
           "public_key": {
             "type": "string",
@@ -4124,7 +4240,15 @@ export const meta: Meta = {
           },
           "connected": {
             "type": "boolean",
-            "description": "relay 会话是否在线"
+            "description": "relay 控制面会话是否在线"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
           },
           "connected_since": {
             "type": "string",
@@ -4132,9 +4256,28 @@ export const meta: Meta = {
           },
           "nodes_online": {
             "type": "integer"
+          },
+          "join_token": {
+            "type": "string",
+            "description": "严格绑定到该 relay 的一次性加入令牌；只返回这一次，传给独立部署的 agentrelay"
+          },
+          "token_expires_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
-        "$name": "Relay"
+        "required": [
+          "id",
+          "name",
+          "domain",
+          "url",
+          "status",
+          "connected",
+          "ready",
+          "join_token",
+          "token_expires_at"
+        ],
+        "$name": "RelayCreated"
       }
     },
     "listRelayTokens": {
@@ -4153,6 +4296,7 @@ export const meta: Meta = {
           "type": "object",
           "required": [
             "id",
+            "relay_name",
             "status",
             "expires_at",
             "created_at"
@@ -4164,6 +4308,19 @@ export const meta: Meta = {
               "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
               "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
               "$name": "Uuid"
+            },
+            "relay_id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "relay_name": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
             },
             "status": {
               "type": "string",
@@ -4189,14 +4346,29 @@ export const meta: Meta = {
         }
       }
     },
+    "revokeRelayToken": {
+      "id": "revokeRelayToken",
+      "method": "DELETE",
+      "path": "/relays/tokens/{tokenId}",
+      "tag": "relays",
+      "summary": "作废 relay 注册令牌",
+      "description": "",
+      "pathParams": [
+        "tokenId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
     "createRelayToken": {
       "id": "createRelayToken",
       "method": "POST",
-      "path": "/relays/tokens",
+      "path": "/relays/{relayId}/tokens",
       "tag": "relays",
-      "summary": "签发 relay 注册令牌",
-      "description": "relay 首次连接时在握手载荷里带上这个令牌和自己的名字、URL、STUN 地址， agentserver 用它的公钥自动登记（不必手工复制公钥）。令牌一次性，明文只在这次响应里出现。 AgentserverConfiguration 的 `relay_join_token_env` 还可以给出一个长期有效的引导令牌（helm chart 用它）。",
-      "pathParams": [],
+      "summary": "为指定 relay 重新签发一次性加入令牌",
+      "description": "为已预注册的 relay 签发严格绑定到该 relay 的一次性加入令牌，明文只在本次响应里返回；用于初始令牌过期或重新部署 relay 实例。",
+      "pathParams": [
+        "relayId"
+      ],
       "query": [],
       "body": {
         "type": "object",
@@ -4219,6 +4391,19 @@ export const meta: Meta = {
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
             "$name": "Uuid"
           },
+          "relay_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "relay_name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
           "status": {
             "type": "string",
             "enum": [
@@ -4240,11 +4425,12 @@ export const meta: Meta = {
           },
           "token": {
             "type": "string",
-            "description": "令牌明文，只返回这一次；写进 relay 配置的 control.join_token"
+            "description": "令牌明文，只返回这一次；写进 agentrelay 配置的 control.join_token_env"
           }
         },
         "required": [
           "id",
+          "relay_name",
           "status",
           "expires_at",
           "created_at",
@@ -4252,19 +4438,6 @@ export const meta: Meta = {
         ],
         "$name": "RelayTokenCreated"
       }
-    },
-    "revokeRelayToken": {
-      "id": "revokeRelayToken",
-      "method": "DELETE",
-      "path": "/relays/tokens/{tokenId}",
-      "tag": "relays",
-      "summary": "作废 relay 注册令牌",
-      "description": "",
-      "pathParams": [
-        "tokenId"
-      ],
-      "query": [],
-      "bodyRequired": false
     },
     "getRelay": {
       "id": "getRelay",
@@ -4283,10 +4456,11 @@ export const meta: Meta = {
         "required": [
           "id",
           "name",
-          "public_key",
+          "domain",
           "url",
           "status",
-          "connected"
+          "connected",
+          "ready"
         ],
         "properties": {
           "id": {
@@ -4300,6 +4474,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "registering",
+              "cert_pending",
               "active",
               "draining",
               "disabled",
@@ -4313,6 +4488,11 @@ export const meta: Meta = {
             "description": "RFC 1123 label，小写，≤ 63 字符",
             "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
             "$name": "Label"
+          },
+          "domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定"
           },
           "public_key": {
             "type": "string",
@@ -4342,7 +4522,15 @@ export const meta: Meta = {
           },
           "connected": {
             "type": "boolean",
-            "description": "relay 会话是否在线"
+            "description": "relay 控制面会话是否在线"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
           },
           "connected_since": {
             "type": "string",
@@ -4482,7 +4670,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "ready",
               "disabled",
               "failed",
               "deleted"
@@ -4587,12 +4775,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "DNSProviderStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "DNSProvider"
@@ -4684,12 +4882,22 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "verifying",
+              "ready",
               "disabled",
               "failed",
               "deleted"
             ],
             "$name": "CertificateIssuerStatus"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time",
+            "readOnly": true
           }
         },
         "$name": "CertificateIssuer"
@@ -5017,6 +5225,8 @@ export const meta: Meta = {
           "kind": {
             "type": "string",
             "enum": [
+              "provider.verify.dns",
+              "provider.verify.issuer",
               "cert.issue.workspace",
               "cert.issue.relay",
               "dns.upsert",
@@ -5144,7 +5354,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "pending",
-              "active",
+              "ready",
               "disabled",
               "failed",
               "deleted"
@@ -5470,10 +5680,11 @@ export const meta: Meta = {
         "required": [
           "id",
           "name",
-          "public_key",
+          "domain",
           "url",
           "status",
-          "connected"
+          "connected",
+          "ready"
         ],
         "properties": {
           "id": {
@@ -5487,6 +5698,7 @@ export const meta: Meta = {
             "type": "string",
             "enum": [
               "registering",
+              "cert_pending",
               "active",
               "draining",
               "disabled",
@@ -5500,6 +5712,11 @@ export const meta: Meta = {
             "description": "RFC 1123 label，小写，≤ 63 字符",
             "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
             "$name": "Label"
+          },
+          "domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "relay 公网域名，由控制面依据 ready InstanceDomain 校验后确定"
           },
           "public_key": {
             "type": "string",
@@ -5529,7 +5746,15 @@ export const meta: Meta = {
           },
           "connected": {
             "type": "boolean",
-            "description": "relay 会话是否在线"
+            "description": "relay 控制面会话是否在线"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "relay 已持有有效公网 TLS 证书并通过自检（/readyz），可作为 agentd 候选"
+          },
+          "last_error": {
+            "type": "string",
+            "readOnly": true
           },
           "connected_since": {
             "type": "string",
@@ -5547,6 +5772,7 @@ export const meta: Meta = {
       "get": "getRelay",
       "remove": "removeRelay",
       "itemActions": [
+        "createRelayToken",
         "listRelayCerts"
       ],
       "collectionActions": [],
@@ -5562,6 +5788,7 @@ export const meta: Meta = {
         "type": "object",
         "required": [
           "id",
+          "relay_name",
           "status",
           "expires_at",
           "created_at"
@@ -5573,6 +5800,19 @@ export const meta: Meta = {
             "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
             "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
             "$name": "Uuid"
+          },
+          "relay_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "relay_name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
           },
           "status": {
             "type": "string",
@@ -5598,7 +5838,6 @@ export const meta: Meta = {
       },
       "idField": "id",
       "idParam": "tokenId",
-      "create": "createRelayToken",
       "remove": "revokeRelayToken",
       "itemActions": [],
       "collectionActions": [],

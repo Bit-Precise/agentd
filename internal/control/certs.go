@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"agentd/internal/adminapi"
 	"agentd/internal/jobs"
 	"agentd/internal/pki"
 	"agentd/internal/store"
@@ -227,15 +228,67 @@ func (m *CertManager) relayNeedsRenewal(ctx context.Context, host string) bool {
 	if host == "" {
 		return false
 	}
-	is, _, err := m.issuerForDomain(ctx, host)
-	if err != nil || isSelfSignedIssuer(is) {
+	if _, _, err := m.issuerForDomain(ctx, host); err != nil {
 		return false
 	}
 	c, err := m.GetRelayTLSCert(ctx, host)
 	if err != nil || len(c.ChainPEM) == 0 || len(c.KeyPEM) == 0 || c.NotAfter == nil {
 		return true
 	}
-	return time.Until(*c.NotAfter) < RenewBefore
+	if time.Until(*c.NotAfter) < RenewBefore {
+		return true
+	}
+	// Upgrade self-signed relay cert once a real ACME issuer becomes ready.
+	if c.Issuer == "selfsigned" || c.Issuer == "" {
+		if is, _, err := m.issuerForDomain(ctx, host); err == nil && !isSelfSignedIssuer(is) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateDomainReady checks that host is covered by a ready InstanceDomain
+// (both bound DNSProvider and CertificateIssuer verified ready), or by a
+// static DNSProvider zone configured in AgentserverConfiguration.
+func (m *CertManager) ValidateDomainReady(ctx context.Context, host string) error {
+	target := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if target == "" {
+		return errors.New("domain is required")
+	}
+	if m != nil && m.dynamic != nil {
+		matched, _, err := m.dynamic.hasReadyDomain(ctx, target)
+		if err != nil {
+			return err
+		}
+		if matched != nil {
+			if matched.Status != nil && *matched.Status == adminapi.DomainStatusReady {
+				return nil
+			}
+			st := "pending"
+			if matched.Status != nil {
+				st = string(*matched.Status)
+			}
+			if matched.LastError != nil && *matched.LastError != "" {
+				return fmt.Errorf("domain %q is not ready (status=%s): %s", matched.Domain, st, *matched.LastError)
+			}
+			return fmt.Errorf("domain %q is not ready (status=%s); bind ready DNS provider and certificate issuer first", matched.Domain, st)
+		}
+	}
+	// Allow static config.yaml DNS zones (e.g. explicitly configured static providers or dev selfsigned zone).
+	if m != nil {
+		d := target
+		for {
+			if _, ok := m.zones[d]; ok {
+				return nil
+			}
+			i := strings.IndexByte(d, '.')
+			if i < 0 {
+				break
+			}
+			d = d[i+1:]
+		}
+	}
+	return fmt.Errorf("domain %q does not match any ready InstanceDomain; configure a DNS provider, certificate issuer, and domain first", target)
 }
 
 // EnsureRelay enqueues a durable PostgreSQL async job to issue or renew a
@@ -268,7 +321,7 @@ func (m *CertManager) EnsureRelay(ctx context.Context, relay store.Relay, force 
 }
 
 // IssueRelayNow synchronously issues a public TLS certificate for a relay's
-// hostname when a non-selfsigned issuer covers that domain.
+// hostname (via the resolved ACME issuer or SelfSignedIssuer in dev/test).
 func (m *CertManager) IssueRelayNow(ctx context.Context, relay store.Relay) error {
 	host := RelayHost(relay.URL)
 	if host == "" {
@@ -277,9 +330,6 @@ func (m *CertManager) IssueRelayNow(ctx context.Context, relay store.Relay) erro
 	is, name, err := m.issuerForDomain(ctx, host)
 	if err != nil {
 		return err
-	}
-	if isSelfSignedIssuer(is) {
-		return nil
 	}
 	chain, key, nb, na, err := is.Issue(ctx, []string{host})
 	if err != nil {

@@ -1,0 +1,10 @@
+Standalone agentrelay {{ .Chart.AppVersion }} is installed (release {{ .Release.Name }}).
+
+1. Enrollment & TLS certificate delivery:
+   agentrelay connects to {{ .Values.control.grpcAddr }} using its bound
+   join token, binds its generated ML-DSA-65 public key, and waits for
+   agentserver to push its single-domain public TLS certificate over Watch.
+
+2. Check readiness (turns 200 OK once enrolled and holding a valid TLS cert):
+   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+   kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }} -f
