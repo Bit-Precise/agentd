@@ -32,8 +32,9 @@ control:
 # tls.mode defaults to `control`: agentrelay receives its single-domain public
 # TLS certificate from agentserver via Watch and only flips /readyz to 200 once
 # a valid certificate for its bound domain is loaded.
+# Use `none` when an upstream Gateway/Ingress terminates HTTPS (HTTPRoute).
 tls:
-  mode: control           # control (recommended) | acme | file | selfsigned
+  mode: control           # control (recommended) | none (behind HTTPS-terminating Gateway) | acme | file | selfsigned
   email: ""
   secretName: ""          # required only when tls.mode=file
 
@@ -47,6 +48,15 @@ service:
 tlsRoute:
   enabled: false
   hostnames: []           # required when enabled (e.g. ["relay-1.agent.example.com"])
+  parentRefs: []
+  annotations: {}
+  labels: {}
+
+# Optional Gateway API HTTPRoute to expose a ClusterIP relay behind an existing
+# HTTPS-terminating Gateway listener (set tls.mode=none).
+httpRoute:
+  enabled: false
+  hostnames: []
   parentRefs: []
   annotations: {}
   labels: {}

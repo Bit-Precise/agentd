@@ -22,6 +22,15 @@ agentserver:
     mode: mtls              # mtls (direct / TLSRoute) | bearer (L7 GRPCRoute) | both
     certTTL: 168h
     bearerTTL: 1h
+    serverNames: []         # additional DNS SANs for ControlService PQ TLS server cert
+  # Optional Gateway API TLSRoute (Passthrough) exposing ControlService gRPC (:8443)
+  # to remote standalone agentrelay clusters over end-to-end PQ mTLS (X25519MLKEM768 + ML-DSA-65).
+  grpcTLSRoute:
+    enabled: false
+    hostnames: []
+    parentRefs: []
+    annotations: {}
+    labels: {}
   # Workspace wildcard certificates come from the dnsProviders entry whose
   # zones hold the workspace's base domain (the longest zone wins), else from
   # defaultDnsProvider: "selfsigned" (dev; browsers and nodes need the CA) or

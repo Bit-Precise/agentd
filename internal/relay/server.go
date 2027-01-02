@@ -266,6 +266,11 @@ func (s *Server) IsReady() bool {
 	if dom == "" {
 		return false
 	}
+	if s.Config.TLS.Mode == "none" {
+		// Upstream Gateway/Ingress terminates public TLS (HTTPRoute); relay is
+		// ready as soon as it is enrolled with agentserver and knows its domain.
+		return true
+	}
 	if s.certs.hasValidCert(dom) {
 		return true
 	}
@@ -318,9 +323,12 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.Backend.Run(ctx)
 	errc := make(chan error, 3)
 
-	tlsLn := tls.NewListener(s.ln, s.tlsConfig())
+	var serveLn net.Listener = s.ln
+	if s.Config.TLS.Mode != "none" {
+		serveLn = tls.NewListener(s.ln, s.tlsConfig())
+	}
 	go func() {
-		err := s.relaySrv.Serve(tlsLn)
+		err := s.relaySrv.Serve(serveLn)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 			errc <- err
 		}

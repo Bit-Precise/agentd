@@ -22,7 +22,7 @@ import (
 
 // Config is the `tls` block.
 type Config struct {
-	Mode      string   `yaml:"mode"`      // acme | file | selfsigned | control
+	Mode      string   `yaml:"mode"`      // acme | file | selfsigned | control | none
 	CertFile  string   `yaml:"cert_file"` // file mode: PEM chain
 	KeyFile   string   `yaml:"key_file"`  // file mode: PEM key
 	Email     string   `yaml:"email"`     // acme mode: account contact
@@ -35,15 +35,15 @@ type Config struct {
 // Validate checks the block.
 func (c Config) Validate() error {
 	switch c.Mode {
-	case "acme", "selfsigned", "control":
+	case "acme", "selfsigned", "control", "none":
 	case "file":
 		if c.CertFile == "" || c.KeyFile == "" {
 			return errors.New("tls.mode file needs cert_file and key_file")
 		}
 	case "":
-		return errors.New("tls.mode is required (acme, file, selfsigned or control)")
+		return errors.New("tls.mode is required (acme, file, selfsigned, control or none)")
 	default:
-		return fmt.Errorf("tls.mode must be acme, file, selfsigned or control, got %q", c.Mode)
+		return fmt.Errorf("tls.mode must be acme, file, selfsigned, control or none, got %q", c.Mode)
 	}
 	return nil
 }
@@ -118,9 +118,9 @@ func New(c Config, o Options) (*Source, error) {
 		}
 		s.acme = m
 		s.get = m.GetCertificate
-	case "control":
-		// Certificates are pushed exclusively from agentserver over the
-		// ControlService Watch stream (extra callback in TLSConfig).
+	case "control", "none":
+		// control: certificates are pushed from agentserver over ControlService Watch.
+		// none: TLS is terminated upstream by a Gateway/Ingress (HTTPRoute); listener serves plain HTTP.
 		s.get = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return nil, errors.New("relay TLS certificate not yet pushed by agentserver")
 		}

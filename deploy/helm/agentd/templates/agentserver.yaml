@@ -32,6 +32,14 @@ data:
         - {{ printf "%s.%s" (include "agentd.serverSvc" .) .Release.Namespace }}
         - {{ include "agentd.serverHost" . }}
         - {{ printf "%s.cluster.local" (include "agentd.serverHost" .) }}
+        {{- range (($s.controlAuth | default dict).serverNames | default list) }}
+        - {{ . }}
+        {{- end }}
+        {{- if and $s.grpcTLSRoute $s.grpcTLSRoute.enabled }}
+        {{- range $s.grpcTLSRoute.hostnames }}
+        - {{ . }}
+        {{- end }}
+        {{- end }}
     tls: { mode: file, cert_file: /etc/agentserver/tls/tls.crt, key_file: /etc/agentserver/tls/tls.key }
     selfsigned_ca: { cert_file: /etc/agentserver/tls/ca.crt, key_file: /etc/agentserver/tls/ca.key }
     default_dns_provider: {{ $s.defaultDnsProvider }}

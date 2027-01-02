@@ -22,3 +22,26 @@ spec:
         - name: {{ include "agentd.serverSvc" . }}
           port: {{ $s.service.adminPort }}
 {{- end }}
+{{- if and $s.grpcTLSRoute $s.grpcTLSRoute.enabled }}
+{{- if not $s.grpcTLSRoute.hostnames }}{{ fail "agentserver.grpcTLSRoute.hostnames must contain at least one hostname" }}{{ end }}
+{{- if not $s.grpcTLSRoute.parentRefs }}{{ fail "agentserver.grpcTLSRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ include "agentd.fullname" . }}-control-grpc
+  labels:
+    {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentserver
+    {{- with $s.grpcTLSRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with $s.grpcTLSRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson $s.grpcTLSRoute.hostnames }}
+  parentRefs: {{ toYaml $s.grpcTLSRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ include "agentd.serverSvc" . }}
+          port: {{ $s.service.relayPort }}
+{{- end }}
