@@ -117,6 +117,7 @@ func (a *Agent) probeAllRelays(ctx context.Context, currentRelay []byte) (bestKe
 		it := &items[i]
 		if it.res.Reachable {
 			reachableCount++
+			a.state.upsertRelay(it.cert, a.wsKey, cfg.Workspace.Domain)
 			if fastest == nil || it.rtt < fastest.rtt {
 				fastest = it
 			}
@@ -184,6 +185,25 @@ func (a *Agent) probeAllRelays(ctx context.Context, currentRelay []byte) (bestKe
 	}
 	a.emitWatch("netcheck")
 	return bestKey, report
+}
+
+// probeForReconnect runs a concurrent netcheck across all candidate relays
+// (ignoring hysteresis since the session is currently disconnected) and returns
+// the fastest reachable relay cert + body directly. This prevents a disconnected
+// node from getting stuck retrying unreachable candidates one by one with
+// exponential backoff.
+func (a *Agent) probeForReconnect(ctx context.Context) (*pb.RelayCert, *pb.RelayCertBody) {
+	bestKey, _ := a.probeAllRelays(ctx, nil)
+	if len(bestKey) == 0 {
+		return nil, nil
+	}
+	for _, c := range a.state.relayChoice() {
+		b, err := wire.DecodeRelayCert(c)
+		if err == nil && bytes.Equal(b.Identity, bestKey) {
+			return c, b
+		}
+	}
+	return nil, nil
 }
 
 func relayBaseURL(b *pb.RelayCertBody) string {

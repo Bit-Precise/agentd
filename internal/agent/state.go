@@ -360,6 +360,25 @@ func (s *State) knownRelayBaseURLs() []string {
 	return out
 }
 
+// upsertRelay refreshes a verified relay certificate in place without altering
+// explicit server assignment.
+func (s *State) upsertRelay(c *pb.RelayCert, wsKey []byte, workspace string) bool {
+	b, err := wire.VerifyRelayCert(wsKey, c, workspace, time.Now())
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, old := range s.relays {
+		if ob, err := wire.DecodeRelayCert(old); err == nil && bytes.Equal(ob.Identity, b.Identity) {
+			s.relays[i] = c
+			return true
+		}
+	}
+	s.relays = append(s.relays, c)
+	return true
+}
+
 func (s *State) setAssigned(c *pb.RelayCert, wsKey []byte, workspace string) bool {
 	b, err := wire.VerifyRelayCert(wsKey, c, workspace, time.Now())
 	if err != nil {

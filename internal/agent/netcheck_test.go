@@ -165,3 +165,87 @@ func TestNetcheckHysteresisAndLocalAPIWatch(t *testing.T) {
 	}
 	_ = tls.VersionTLS12
 }
+
+func TestPickRelayReconnectSkipsUnreachableCandidates(t *testing.T) {
+	wsKey, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rDead1, _ := identity.GenerateKey()
+	rDead2, _ := identity.GenerateKey()
+	rAlive, _ := identity.GenerateKey()
+
+	var aliveCert *pb.RelayCert
+	aliveSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := proto.Marshal(aliveCert)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"relay_cert": base64.RawURLEncoding.EncodeToString(b),
+		})
+	}))
+	defer aliveSrv.Close()
+
+	// Closed servers simulate unreachable relays (connection refused immediately).
+	deadSrv1 := httptest.NewTLSServer(http.NotFoundHandler())
+	deadURL1 := deadSrv1.URL
+	deadSrv1.Close()
+	deadSrv2 := httptest.NewTLSServer(http.NotFoundHandler())
+	deadURL2 := deadSrv2.URL
+	deadSrv2.Close()
+
+	now := time.Now()
+	makeCert := func(name string, pub []byte, baseURL string) *pb.RelayCert {
+		c, err := wire.IssueRelayCert(wsKey, &pb.RelayCertBody{
+			Identity:  pub,
+			Name:      name,
+			Urls:      map[string]string{"ws": baseURL + "/ws"},
+			IssuedAt:  uint64(now.Unix()),
+			ExpiresAt: uint64(now.Add(time.Hour).Unix()),
+			Workspace: "home.test",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	cDead1 := makeCert("relay-dead-1", identity.Public(rDead1), deadURL1)
+	cDead2 := makeCert("relay-dead-2", identity.Public(rDead2), deadURL2)
+	aliveCert = makeCert("relay-alive", identity.Public(rAlive), aliveSrv.URL)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(aliveSrv.Certificate())
+
+	dir := t.TempDir()
+	if err := writeJoinedConfig(dir, "dev-nj", "home.test", identity.EncodeKey(identity.Public(wsKey))); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(dir, Options{RootCAs: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put unreachable relays first in the roster AND mark relay-alive with stale
+	// failures >= 3 (as if it had just gone through a rolling restart).
+	a.state.setRelays([]*pb.RelayCert{cDead1, cDead2, aliveCert}, identity.Public(wsKey), "home.test")
+	failures := map[string]int{
+		string(identity.Public(rAlive)): 3,
+	}
+
+	ctx := context.Background()
+	_, body, err := a.pickRelay(ctx, a.config(), failures, true)
+	if err != nil {
+		t.Fatalf("pickRelay(probeLive=true) failed: %v", err)
+	}
+	if body.Name != "relay-alive" {
+		t.Fatalf("pickRelay picked %q, want relay-alive", body.Name)
+	}
+	if failures[string(identity.Public(rAlive))] != 0 {
+		t.Fatalf("expected stale failure counter for relay-alive to be cleared, got %d", failures[string(identity.Public(rAlive))])
+	}
+
+	// When ALL candidate relays are unreachable, pickRelay returns an error
+	// immediately instead of returning a dead candidate for slow dial retries.
+	aliveSrv.Close()
+	_, _, err = a.pickRelay(ctx, a.config(), failures, true)
+	if err == nil {
+		t.Fatal("expected error when all relays are unreachable during reconnect netcheck")
+	}
+}

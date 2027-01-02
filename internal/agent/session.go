@@ -100,10 +100,11 @@ func (a *Agent) runSessions(ctx context.Context) {
 	backoff := time.Second
 	failures := map[string]int{}
 	var lastFailed []byte
+	hadDisconnect := false
 	auto := transport.NewAuto([]transport.Kind{transport.WebSocket, transport.HTTPUpgrade, transport.XHTTP}, 3)
 	for ctx.Err() == nil && !a.stopped.Load() {
 		cfg := a.config()
-		cert, body, err := a.pickRelay(ctx, cfg, failures)
+		cert, body, err := a.pickRelay(ctx, cfg, failures, hadDisconnect)
 		if err != nil {
 			a.health.SetUnhealthy(health.WarnNoRelayReachable, err.Error())
 			a.setStatus(func(s *sessionStatus) { s.State = "backoff"; s.LastError = err.Error() })
@@ -118,11 +119,13 @@ func (a *Agent) runSessions(ctx context.Context) {
 			err = a.connectOnce(ctx, cfg, cert, body, kind, lastFailed)
 			if errors.Is(err, errReassigned) {
 				backoff = time.Second
+				hadDisconnect = false
 				continue
 			}
 			if ctx.Err() != nil || a.stopped.Load() {
 				return
 			}
+			hadDisconnect = true
 			if time.Since(start) > 60*time.Second {
 				backoff = time.Second
 				failures = map[string]int{}
@@ -163,6 +166,7 @@ func (a *Agent) runSessions(ctx context.Context) {
 			// and failures so we reconnect immediately.
 			backoff = time.Second
 			failures = map[string]int{}
+			hadDisconnect = true
 			continue
 		case <-time.After(jitter(backoff)):
 		}
@@ -174,12 +178,28 @@ func (a *Agent) runSessions(ctx context.Context) {
 
 var errReassigned = errors.New("relay reassigned")
 
-// pickRelay chooses from cached verified relay certificates (preferring the
-// preferred/assigned relay and rotating away after three consecutive failures).
-// If no cached certificates remain (e.g., all expired), it refreshes from the
-// optional configured seed URL or previously known relay base URLs.
-func (a *Agent) pickRelay(ctx context.Context, cfg *Config, failures map[string]int) (*pb.RelayCert, *pb.RelayCertBody, error) {
-	for _, c := range a.state.relayChoice() {
+// pickRelay chooses from cached verified relay certificates. On reconnect after
+// a disconnect (when multiple candidates exist), it first runs a concurrent
+// netcheck across all candidate relays so we immediately pick the fastest live
+// relay instead of getting stuck retrying unreachable candidates one by one.
+// If the netcheck finds NO reachable relay at all, it returns err immediately
+// so the caller backs off cleanly instead of wasting several dial timeouts on
+// dead candidates. If no cached certificates remain (e.g., all expired), it
+// refreshes from the optional configured seed URL or previously known relay
+// base URLs.
+func (a *Agent) pickRelay(ctx context.Context, cfg *Config, failures map[string]int, probeLive bool) (*pb.RelayCert, *pb.RelayCertBody, error) {
+	choices := a.state.relayChoice()
+	if probeLive && len(choices) > 1 {
+		if c, b := a.probeForReconnect(ctx); c != nil && b != nil {
+			// A live reachable relay responded to netcheck; clear stale failure
+			// counters for it so we reconnect immediately even if it had failed
+			// earlier (e.g. during a rolling restart).
+			delete(failures, string(b.Identity))
+			return c, b, nil
+		}
+		return nil, nil, errors.New("all candidate relays unreachable during reconnect netcheck")
+	}
+	for _, c := range choices {
 		b, err := wire.DecodeRelayCert(c)
 		if err != nil {
 			continue
