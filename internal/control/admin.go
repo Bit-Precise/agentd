@@ -1017,17 +1017,27 @@ func decodeIssuers(b []byte, def []adminapi.CertificateIssuer) []adminapi.Certif
 	}
 	return def
 }
-func (a *Admin) saveCollections(ctx context.Context, d []adminapi.InstanceDomain, dns []adminapi.DNSProvider, issuers []adminapi.CertificateIssuer, _ ...[]adminapi.AuthProvider) error {
-	recomputeDomainStatuses(d, dns, issuers, time.Now())
-	db, _ := json.Marshal(d)
-	dp, _ := json.Marshal(dns)
-	ci, _ := json.Marshal(issuers)
-	if err := a.C.st.WithAdvisoryLock(ctx, "instance-settings-verify", func(lctx context.Context) error {
-		return a.C.st.SetInstanceSettings(lctx, store.InstanceSettings{Domain: a.Domain, DomainsJSON: db, DNSProvidersJSON: dp, CertificateIssuersJSON: ci})
-	}); err != nil {
+func (a *Admin) mutateCollections(ctx context.Context, fn func(domains *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, issuers *[]adminapi.CertificateIssuer) error) error {
+	changed := false
+	err := a.C.st.WithAdvisoryLock(ctx, "instance-settings-verify", func(lctx context.Context) error {
+		d, dns, ci, _ := a.rawInstanceCollections(lctx)
+		if err := fn(&d, &dns, &ci); err != nil {
+			return err
+		}
+		recomputeDomainStatuses(d, dns, ci, time.Now())
+		db, _ := json.Marshal(d)
+		dp, _ := json.Marshal(dns)
+		cib, _ := json.Marshal(ci)
+		if err := a.C.st.SetInstanceSettings(lctx, store.InstanceSettings{Domain: a.Domain, DomainsJSON: db, DNSProvidersJSON: dp, CertificateIssuersJSON: cib}); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if a.C.certs != nil {
+	if changed && a.C.certs != nil {
 		a.C.certs.Reconcile(ctx)
 	}
 	return nil
@@ -1101,47 +1111,62 @@ func (a *Admin) CreateInstanceDomain(ctx context.Context, req adminapi.CreateIns
 	if req.Body == nil || !identity.ValidDomain(req.Body.Domain) {
 		return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("invalid domain")}, nil
 	}
-	d, dns, ci, _ := a.rawInstanceCollections(ctx)
-	if req.Body.DnsProviderId != nil {
-		found := false
-		for _, p := range dns {
-			if p.Id != nil && *p.Id == *req.Body.DnsProviderId {
-				found = true
-				break
+	var (
+		created adminapi.InstanceDomain
+		errResp adminapi.CreateInstanceDomainResponseObject
+	)
+	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+		if req.Body.DnsProviderId != nil {
+			found := false
+			for _, p := range *dns {
+				if p.Id != nil && *p.Id == *req.Body.DnsProviderId {
+					found = true
+					break
+				}
+			}
+			if !found {
+				errResp = adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown DNS provider")}
+				return errAbortMutation
 			}
 		}
-		if !found {
-			return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown DNS provider")}, nil
-		}
-	}
-	if req.Body.CertificateIssuerId != nil {
-		found := false
-		for _, p := range ci {
-			if p.Id != nil && *p.Id == *req.Body.CertificateIssuerId {
-				found = true
-				break
+		if req.Body.CertificateIssuerId != nil {
+			found := false
+			for _, p := range *ci {
+				if p.Id != nil && *p.Id == *req.Body.CertificateIssuerId {
+					found = true
+					break
+				}
+			}
+			if !found {
+				errResp = adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown certificate issuer")}
+				return errAbortMutation
 			}
 		}
-		if !found {
-			return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown certificate issuer")}, nil
+		domName := strings.ToLower(strings.TrimSuffix(req.Body.Domain, "."))
+		for _, v := range *d {
+			if v.Domain == domName {
+				errResp = adminapi.CreateInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "domain already exists")}
+				return errAbortMutation
+			}
 		}
-	}
-	for _, v := range d {
-		if v.Domain == strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")) {
-			return adminapi.CreateInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "domain already exists")}, nil
+		v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: domName, Name: domName, Default: req.Body.Default, Status: ptr(adminapi.DomainStatusPending), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
+		if v.Default {
+			for i := range *d {
+				(*d)[i].Default = false
+			}
 		}
+		*d = append(*d, v)
+		recomputeDomainStatuses(*d, *dns, *ci, time.Now())
+		created = (*d)[len(*d)-1]
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Name: strings.ToLower(strings.TrimSuffix(req.Body.Domain, ".")), Default: req.Body.Default, Status: ptr(adminapi.DomainStatusPending), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
-	if v.Default {
-		for i := range d {
-			d[i].Default = false
-		}
-	}
-	d = append(d, v)
-	if err := a.saveCollections(ctx, d, dns, ci); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	return adminapi.CreateInstanceDomain201JSONResponse(d[len(d)-1]), nil
+	return adminapi.CreateInstanceDomain201JSONResponse(created), nil
 }
 func (a *Admin) GetInstanceDomain(ctx context.Context, req adminapi.GetInstanceDomainRequestObject) (adminapi.GetInstanceDomainResponseObject, error) {
 	d, ok := a.domainByID(ctx, req.DomainId)
@@ -1154,63 +1179,85 @@ func (a *Admin) UpdateInstanceDomain(ctx context.Context, req adminapi.UpdateIns
 	if req.Body == nil || !identity.ValidDomain(req.Body.Domain) {
 		return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("invalid domain")}, nil
 	}
-	d, dns, ci, _ := a.rawInstanceCollections(ctx)
-	i, ok := findDomain(d, req.DomainId)
-	if !ok {
-		return adminapi.UpdateInstanceDomain404JSONResponse{NotFoundJSONResponse: notFoundErr("domain")}, nil
-	}
-	if req.Body.DnsProviderId != nil {
-		found := false
-		for _, p := range dns {
-			if p.Id != nil && *p.Id == *req.Body.DnsProviderId {
-				found = true
-				break
+	var (
+		updated adminapi.InstanceDomain
+		errResp adminapi.UpdateInstanceDomainResponseObject
+	)
+	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+		i, ok := findDomain(*d, req.DomainId)
+		if !ok {
+			errResp = adminapi.UpdateInstanceDomain404JSONResponse{NotFoundJSONResponse: notFoundErr("domain")}
+			return errAbortMutation
+		}
+		if req.Body.DnsProviderId != nil {
+			found := false
+			for _, p := range *dns {
+				if p.Id != nil && *p.Id == *req.Body.DnsProviderId {
+					found = true
+					break
+				}
+			}
+			if !found {
+				errResp = adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown DNS provider")}
+				return errAbortMutation
 			}
 		}
-		if !found {
-			return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown DNS provider")}, nil
-		}
-	}
-	if req.Body.CertificateIssuerId != nil {
-		found := false
-		for _, p := range ci {
-			if p.Id != nil && *p.Id == *req.Body.CertificateIssuerId {
-				found = true
-				break
+		if req.Body.CertificateIssuerId != nil {
+			found := false
+			for _, p := range *ci {
+				if p.Id != nil && *p.Id == *req.Body.CertificateIssuerId {
+					found = true
+					break
+				}
+			}
+			if !found {
+				errResp = adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown certificate issuer")}
+				return errAbortMutation
 			}
 		}
-		if !found {
-			return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("unknown certificate issuer")}, nil
-		}
-	}
-	d[i].Domain = strings.ToLower(strings.TrimSuffix(req.Body.Domain, "."))
-	d[i].Name = d[i].Domain
-	d[i].Default = req.Body.Default
-	d[i].DnsProviderId = req.Body.DnsProviderId
-	d[i].CertificateIssuerId = req.Body.CertificateIssuerId
-	if d[i].Default {
-		for j := range d {
-			if j != i {
-				d[j].Default = false
+		(*d)[i].Domain = strings.ToLower(strings.TrimSuffix(req.Body.Domain, "."))
+		(*d)[i].Name = (*d)[i].Domain
+		(*d)[i].Default = req.Body.Default
+		(*d)[i].DnsProviderId = req.Body.DnsProviderId
+		(*d)[i].CertificateIssuerId = req.Body.CertificateIssuerId
+		if (*d)[i].Default {
+			for j := range *d {
+				if j != i {
+					(*d)[j].Default = false
+				}
 			}
 		}
+		recomputeDomainStatuses(*d, *dns, *ci, time.Now())
+		updated = (*d)[i]
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	if err := a.saveCollections(ctx, d, dns, ci); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	return adminapi.UpdateInstanceDomain200JSONResponse(d[i]), nil
+	return adminapi.UpdateInstanceDomain200JSONResponse(updated), nil
 }
 func (a *Admin) DeleteInstanceDomain(ctx context.Context, req adminapi.DeleteInstanceDomainRequestObject) (adminapi.DeleteInstanceDomainResponseObject, error) {
-	d, dns, ci, _ := a.rawInstanceCollections(ctx)
-	i, ok := findDomain(d, req.DomainId)
-	if !ok {
-		return adminapi.DeleteInstanceDomain404JSONResponse{NotFoundJSONResponse: notFoundErr("domain")}, nil
+	var errResp adminapi.DeleteInstanceDomainResponseObject
+	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, _ *[]adminapi.DNSProvider, _ *[]adminapi.CertificateIssuer) error {
+		i, ok := findDomain(*d, req.DomainId)
+		if !ok {
+			errResp = adminapi.DeleteInstanceDomain404JSONResponse{NotFoundJSONResponse: notFoundErr("domain")}
+			return errAbortMutation
+		}
+		if (*d)[i].Default {
+			errResp = adminapi.DeleteInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "default domain cannot be deleted")}
+			return errAbortMutation
+		}
+		*d = append((*d)[:i], (*d)[i+1:]...)
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	if d[i].Default {
-		return adminapi.DeleteInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "default domain cannot be deleted")}, nil
-	}
-	d = append(d[:i], d[i+1:]...)
-	if err := a.saveCollections(ctx, d, dns, ci); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return adminapi.DeleteInstanceDomain204Response{}, nil
@@ -1234,20 +1281,31 @@ func (a *Admin) CreateDNSProvider(ctx context.Context, req adminapi.CreateDNSPro
 	if err := validateDNSProviderCredentials(adminapi.DNSProviderKind(req.Body.Kind), req.Body.Credentials); err != nil {
 		return adminapi.CreateDNSProvider400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
-	domains, d, ci, _ := a.rawInstanceCollections(ctx)
-	for _, v := range d {
-		if v.Name == req.Body.Name {
-			return adminapi.CreateDNSProvider409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "provider already exists")}, nil
+	var (
+		created adminapi.DNSProvider
+		errResp adminapi.CreateDNSProviderResponseObject
+	)
+	err = a.mutateCollections(ctx, func(_ *[]adminapi.InstanceDomain, dp *[]adminapi.DNSProvider, _ *[]adminapi.CertificateIssuer) error {
+		for _, v := range *dp {
+			if v.Name == req.Body.Name {
+				errResp = adminapi.CreateDNSProvider409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "provider already exists")}
+				return errAbortMutation
+			}
 		}
+		v := adminapi.DNSProvider{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: sealCredMap(a.C.st, req.Body.Credentials)}
+		*dp = append(*dp, v)
+		created = v
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	v := adminapi.DNSProvider{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: sealCredMap(a.C.st, req.Body.Credentials)}
-	d = append(d, v)
-	if err := a.saveCollections(ctx, domains, d, ci); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	a.enqueueVerifyDNSProvider(ctx, *v.Id)
-	v.Credentials = nil
-	return adminapi.CreateDNSProvider200JSONResponse(v), nil
+	a.enqueueVerifyDNSProvider(ctx, *created.Id)
+	created.Credentials = nil
+	return adminapi.CreateDNSProvider200JSONResponse(created), nil
 }
 func (a *Admin) dnsProvider(ctx context.Context, id string) ([]adminapi.InstanceDomain, []adminapi.DNSProvider, []adminapi.CertificateIssuer, []adminapi.AuthProvider, int, bool) {
 	d, dp, ci, au := a.rawInstanceCollections(ctx)
@@ -1285,44 +1343,75 @@ func (a *Admin) UpdateDNSProvider(ctx context.Context, req adminapi.UpdateDNSPro
 	if err := validateDNSProviderCredentials(adminapi.DNSProviderKind(req.Body.Kind), req.Body.Credentials); err != nil {
 		return adminapi.UpdateDNSProvider400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
-	domains, dp, ci, _, i, ok := a.dnsProvider(ctx, req.ProviderId)
-	if !ok {
-		return adminapi.UpdateDNSProvider404JSONResponse{NotFoundJSONResponse: notFoundErr("DNS provider")}, nil
-	}
-	for j, v := range dp {
-		if j != i && v.Name == req.Body.Name {
-			return adminapi.UpdateDNSProvider400JSONResponse{BadRequestJSONResponse: badRequest("provider name already exists")}, nil
+	var (
+		updated adminapi.DNSProvider
+		errResp adminapi.UpdateDNSProviderResponseObject
+	)
+	err = a.mutateCollections(ctx, func(_ *[]adminapi.InstanceDomain, dp *[]adminapi.DNSProvider, _ *[]adminapi.CertificateIssuer) error {
+		i, ok := findNamed(*dp, req.ProviderId, func(v adminapi.DNSProvider) (string, string) {
+			if v.Id == nil {
+				return v.Name, ""
+			}
+			return v.Name, *v.Id
+		})
+		if !ok {
+			errResp = adminapi.UpdateDNSProvider404JSONResponse{NotFoundJSONResponse: notFoundErr("DNS provider")}
+			return errAbortMutation
 		}
-	}
-	creds := dp[i].Credentials
-	if req.Body.Credentials != nil && len(*req.Body.Credentials) > 0 {
-		creds = sealCredMap(a.C.st, req.Body.Credentials)
-	}
-	dp[i] = adminapi.DNSProvider{Id: dp[i].Id, Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: creds}
-	if err := a.saveCollections(ctx, domains, dp, ci); err != nil {
-		return nil, err
-	}
-	if dp[i].Id != nil {
-		a.enqueueVerifyDNSProvider(ctx, *dp[i].Id)
-	}
-	out := dp[i]
-	out.Credentials = nil
-	return adminapi.UpdateDNSProvider200JSONResponse(out), nil
-}
-func (a *Admin) DeleteDNSProvider(ctx context.Context, req adminapi.DeleteDNSProviderRequestObject) (adminapi.DeleteDNSProviderResponseObject, error) {
-	domains, dp, ci, _, i, ok := a.dnsProvider(ctx, req.ProviderId)
-	if !ok {
-		return adminapi.DeleteDNSProvider404JSONResponse{NotFoundJSONResponse: notFoundErr("DNS provider")}, nil
-	}
-	if dp[i].Id != nil {
-		for _, dom := range domains {
-			if dom.DnsProviderId != nil && *dom.DnsProviderId == *dp[i].Id {
-				return adminapi.DeleteDNSProvider409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "DNS provider is referenced by a domain")}, nil
+		for j, v := range *dp {
+			if j != i && v.Name == req.Body.Name {
+				errResp = adminapi.UpdateDNSProvider400JSONResponse{BadRequestJSONResponse: badRequest("provider name already exists")}
+				return errAbortMutation
 			}
 		}
+		creds := (*dp)[i].Credentials
+		if req.Body.Credentials != nil && len(*req.Body.Credentials) > 0 {
+			creds = sealCredMap(a.C.st, req.Body.Credentials)
+		}
+		(*dp)[i] = adminapi.DNSProvider{Id: (*dp)[i].Id, Name: req.Body.Name, Kind: adminapi.DNSProviderKind(req.Body.Kind), Zones: zones, Status: ptr(adminapi.DNSProviderStatusPending), Credentials: creds}
+		updated = (*dp)[i]
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	dp = append(dp[:i], dp[i+1:]...)
-	if err := a.saveCollections(ctx, domains, dp, ci); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if updated.Id != nil {
+		a.enqueueVerifyDNSProvider(ctx, *updated.Id)
+	}
+	updated.Credentials = nil
+	return adminapi.UpdateDNSProvider200JSONResponse(updated), nil
+}
+func (a *Admin) DeleteDNSProvider(ctx context.Context, req adminapi.DeleteDNSProviderRequestObject) (adminapi.DeleteDNSProviderResponseObject, error) {
+	var errResp adminapi.DeleteDNSProviderResponseObject
+	err := a.mutateCollections(ctx, func(domains *[]adminapi.InstanceDomain, dp *[]adminapi.DNSProvider, _ *[]adminapi.CertificateIssuer) error {
+		i, ok := findNamed(*dp, req.ProviderId, func(v adminapi.DNSProvider) (string, string) {
+			if v.Id == nil {
+				return v.Name, ""
+			}
+			return v.Name, *v.Id
+		})
+		if !ok {
+			errResp = adminapi.DeleteDNSProvider404JSONResponse{NotFoundJSONResponse: notFoundErr("DNS provider")}
+			return errAbortMutation
+		}
+		if (*dp)[i].Id != nil {
+			for _, dom := range *domains {
+				if dom.DnsProviderId != nil && *dom.DnsProviderId == *(*dp)[i].Id {
+					errResp = adminapi.DeleteDNSProvider409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "DNS provider is referenced by a domain")}
+					return errAbortMutation
+				}
+			}
+		}
+		*dp = append((*dp)[:i], (*dp)[i+1:]...)
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	return adminapi.DeleteDNSProvider204Response{}, nil
@@ -1340,21 +1429,32 @@ func (a *Admin) CreateCertificateIssuer(ctx context.Context, req adminapi.Create
 	if err != nil {
 		return adminapi.CreateCertificateIssuer400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
-	d, dp, ci, _ := a.rawInstanceCollections(ctx)
-	for _, v := range ci {
-		if v.Name == req.Body.Name {
-			return adminapi.CreateCertificateIssuer409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "issuer already exists")}, nil
+	var (
+		created adminapi.CertificateIssuer
+		errResp adminapi.CreateCertificateIssuerResponseObject
+	)
+	err = a.mutateCollections(ctx, func(_ *[]adminapi.InstanceDomain, _ *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+		for _, v := range *ci {
+			if v.Name == req.Body.Name {
+				errResp = adminapi.CreateCertificateIssuer409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "issuer already exists")}
+				return errAbortMutation
+			}
 		}
+		v := adminapi.CertificateIssuer{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created")), EabKeyId: sealStringPtr(a.C.st, req.Body.EabKeyId), EabHmacKey: sealStringPtr(a.C.st, req.Body.EabHmacKey)}
+		*ci = append(*ci, v)
+		created = v
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	v := adminapi.CertificateIssuer{Id: ptr(uuid.NewString()), Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created")), EabKeyId: sealStringPtr(a.C.st, req.Body.EabKeyId), EabHmacKey: sealStringPtr(a.C.st, req.Body.EabHmacKey)}
-	ci = append(ci, v)
-	if err := a.saveCollections(ctx, d, dp, ci); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	a.enqueueVerifyCertIssuer(ctx, *v.Id)
-	v.EabKeyId = nil
-	v.EabHmacKey = nil
-	return adminapi.CreateCertificateIssuer200JSONResponse(v), nil
+	a.enqueueVerifyCertIssuer(ctx, *created.Id)
+	created.EabKeyId = nil
+	created.EabHmacKey = nil
+	return adminapi.CreateCertificateIssuer200JSONResponse(created), nil
 }
 func (a *Admin) issuer(ctx context.Context, id string) ([]adminapi.InstanceDomain, []adminapi.DNSProvider, []adminapi.CertificateIssuer, []adminapi.AuthProvider, int, bool) {
 	d, dp, ci, au := a.rawInstanceCollections(ctx)
@@ -1391,51 +1491,84 @@ func (a *Admin) UpdateCertificateIssuer(ctx context.Context, req adminapi.Update
 	if err != nil {
 		return adminapi.UpdateCertificateIssuer400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
-	d, dp, ci, _, i, ok := a.issuer(ctx, req.IssuerId)
-	if !ok {
-		return adminapi.UpdateCertificateIssuer404JSONResponse{NotFoundJSONResponse: notFoundErr("certificate issuer")}, nil
-	}
-	for j, v := range ci {
-		if j != i && v.Name == req.Body.Name {
-			return adminapi.UpdateCertificateIssuer400JSONResponse{BadRequestJSONResponse: badRequest("issuer name already exists")}, nil
+	var (
+		updated adminapi.CertificateIssuer
+		errResp adminapi.UpdateCertificateIssuerResponseObject
+	)
+	err = a.mutateCollections(ctx, func(_ *[]adminapi.InstanceDomain, _ *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+		i, ok := findNamed(*ci, req.IssuerId, func(v adminapi.CertificateIssuer) (string, string) {
+			if v.Id == nil {
+				return v.Name, ""
+			}
+			return v.Name, *v.Id
+		})
+		if !ok {
+			errResp = adminapi.UpdateCertificateIssuer404JSONResponse{NotFoundJSONResponse: notFoundErr("certificate issuer")}
+			return errAbortMutation
 		}
-	}
-	eabKID := ci[i].EabKeyId
-	eabHMAC := ci[i].EabHmacKey
-	if req.Body.EabKeyId != nil && strings.TrimSpace(*req.Body.EabKeyId) != "" {
-		eabKID = sealStringPtr(a.C.st, req.Body.EabKeyId)
-		eabHMAC = sealStringPtr(a.C.st, req.Body.EabHmacKey)
-	}
-	ci[i] = adminapi.CertificateIssuer{Id: ci[i].Id, Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: ci[i].AccountStatus, EabKeyId: eabKID, EabHmacKey: eabHMAC}
-	if err := a.saveCollections(ctx, d, dp, ci); err != nil {
-		return nil, err
-	}
-	if ci[i].Id != nil {
-		a.enqueueVerifyCertIssuer(ctx, *ci[i].Id)
-	}
-	out := ci[i]
-	out.EabKeyId = nil
-	out.EabHmacKey = nil
-	return adminapi.UpdateCertificateIssuer200JSONResponse(out), nil
-}
-func (a *Admin) DeleteCertificateIssuer(ctx context.Context, req adminapi.DeleteCertificateIssuerRequestObject) (adminapi.DeleteCertificateIssuerResponseObject, error) {
-	d, dp, ci, _, i, ok := a.issuer(ctx, req.IssuerId)
-	if !ok {
-		return adminapi.DeleteCertificateIssuer404JSONResponse{NotFoundJSONResponse: notFoundErr("certificate issuer")}, nil
-	}
-	if ci[i].Id != nil {
-		for _, dom := range d {
-			if dom.CertificateIssuerId != nil && *dom.CertificateIssuerId == *ci[i].Id {
-				return adminapi.DeleteCertificateIssuer409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "certificate issuer is referenced by a domain")}, nil
+		for j, v := range *ci {
+			if j != i && v.Name == req.Body.Name {
+				errResp = adminapi.UpdateCertificateIssuer400JSONResponse{BadRequestJSONResponse: badRequest("issuer name already exists")}
+				return errAbortMutation
 			}
 		}
+		eabKID := (*ci)[i].EabKeyId
+		eabHMAC := (*ci)[i].EabHmacKey
+		if req.Body.EabKeyId != nil && strings.TrimSpace(*req.Body.EabKeyId) != "" {
+			eabKID = sealStringPtr(a.C.st, req.Body.EabKeyId)
+			eabHMAC = sealStringPtr(a.C.st, req.Body.EabHmacKey)
+		}
+		(*ci)[i] = adminapi.CertificateIssuer{Id: (*ci)[i].Id, Name: req.Body.Name, Kind: adminapi.CertificateIssuerKind(req.Body.Kind), Directory: dir, Email: req.Body.Email, Status: ptr(adminapi.CertificateIssuerStatusPending), AccountStatus: (*ci)[i].AccountStatus, EabKeyId: eabKID, EabHmacKey: eabHMAC}
+		updated = (*ci)[i]
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
 	}
-	ci = append(ci[:i], ci[i+1:]...)
-	if err := a.saveCollections(ctx, d, dp, ci); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if updated.Id != nil {
+		a.enqueueVerifyCertIssuer(ctx, *updated.Id)
+	}
+	updated.EabKeyId = nil
+	updated.EabHmacKey = nil
+	return adminapi.UpdateCertificateIssuer200JSONResponse(updated), nil
+}
+func (a *Admin) DeleteCertificateIssuer(ctx context.Context, req adminapi.DeleteCertificateIssuerRequestObject) (adminapi.DeleteCertificateIssuerResponseObject, error) {
+	var errResp adminapi.DeleteCertificateIssuerResponseObject
+	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, _ *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+		i, ok := findNamed(*ci, req.IssuerId, func(v adminapi.CertificateIssuer) (string, string) {
+			if v.Id == nil {
+				return v.Name, ""
+			}
+			return v.Name, *v.Id
+		})
+		if !ok {
+			errResp = adminapi.DeleteCertificateIssuer404JSONResponse{NotFoundJSONResponse: notFoundErr("certificate issuer")}
+			return errAbortMutation
+		}
+		if (*ci)[i].Id != nil {
+			for _, dom := range *d {
+				if dom.CertificateIssuerId != nil && *dom.CertificateIssuerId == *(*ci)[i].Id {
+					errResp = adminapi.DeleteCertificateIssuer409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "certificate issuer is referenced by a domain")}
+					return errAbortMutation
+				}
+			}
+		}
+		*ci = append((*ci)[:i], (*ci)[i+1:]...)
+		return nil
+	})
+	if errors.Is(err, errAbortMutation) {
+		return errResp, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 	return adminapi.DeleteCertificateIssuer204Response{}, nil
 }
+
+var errAbortMutation = errors.New("abort instance settings mutation")
 
 func (a *Admin) ListAuthProviders(ctx context.Context, _ adminapi.ListAuthProvidersRequestObject) (adminapi.ListAuthProvidersResponseObject, error) {
 	_, _, _, v := a.instanceCollections(ctx)

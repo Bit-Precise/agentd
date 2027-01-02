@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"agentd/internal/atomicfile"
 	"agentd/internal/session"
 	"agentd/internal/stream"
 	"agentd/internal/wire/pb"
@@ -105,5 +106,5 @@ func rewriteName(dir, name string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, out, 0o600)
+	return atomicfile.WriteFile(path, out, 0o600)
 }

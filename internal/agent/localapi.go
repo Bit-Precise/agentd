@@ -39,6 +39,9 @@ func (a *Agent) startLocalAPI(ctx context.Context) error {
 	a.apiLn = ln
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.Status()) })
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.health.Snapshot()) })
+	mux.HandleFunc("GET /v1/netcheck", a.apiNetcheck)
+	mux.HandleFunc("GET /v1/watch", a.apiWatch)
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.Peers()) })
 	mux.HandleFunc("GET /v1/routes", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.Routes()) })
 	mux.HandleFunc("GET /v1/executors", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, a.Executors()) })
@@ -59,9 +62,106 @@ func (a *Agent) startLocalAPI(ctx context.Context) error {
 		writeJSON(w, map[string]string{"status": "left"})
 		go func() { time.Sleep(100 * time.Millisecond); a.Stop() }()
 	})
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	// Guard against browser-originated CSRF / DNS rebinding attacks (inspired by tailscale/ipn/localapi).
+	protected := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			http.Error(w, "browser Origin header forbidden on local API", http.StatusForbidden)
+			return
+		}
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "none" {
+			http.Error(w, "cross-site fetch forbidden on local API", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: protected, ReadHeaderTimeout: 10 * time.Second}
 	go srv.Serve(ln)
 	return nil
+}
+
+// WatchEvent is one NDJSON record streamed by GET /v1/watch (inspired by
+// tailscale/ipn/localapi watch-ipn-bus).
+type WatchEvent struct {
+	Type   string         `json:"type"` // "snapshot" | "status" | "health" | "directory" | "netcheck" | "network_change"
+	Time   time.Time      `json:"time"`
+	Status map[string]any `json:"status,omitempty"`
+}
+
+func (a *Agent) emitWatch(eventType string) {
+	if a == nil {
+		return
+	}
+	a.watchMu.Lock()
+	n := len(a.watchSubs)
+	a.watchMu.Unlock()
+	if n == 0 {
+		return
+	}
+	ev := WatchEvent{Type: eventType, Time: time.Now().UTC(), Status: a.Status()}
+	a.watchMu.Lock()
+	for ch := range a.watchSubs {
+		select {
+		case ch <- ev:
+		default:
+			// Drop oldest event to keep the subscriber caught up without blocking.
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- ev:
+			default:
+			}
+		}
+	}
+	a.watchMu.Unlock()
+}
+
+func (a *Agent) apiNetcheck(w http.ResponseWriter, r *http.Request) {
+	var cur []byte
+	if s := a.current(); s != nil {
+		cur = s.relayKey
+	}
+	_, rep := a.probeAllRelays(r.Context(), cur)
+	writeJSON(w, rep)
+}
+
+func (a *Agent) apiWatch(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		apiError(w, http.StatusInternalServerError, errors.New("streaming unsupported"))
+		return
+	}
+	ch := make(chan WatchEvent, 16)
+	a.watchMu.Lock()
+	a.watchSubs[ch] = struct{}{}
+	a.watchMu.Unlock()
+	defer func() {
+		a.watchMu.Lock()
+		delete(a.watchSubs, ch)
+		a.watchMu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-store")
+	enc := json.NewEncoder(w)
+	if err := enc.Encode(WatchEvent{Type: "snapshot", Time: time.Now().UTC(), Status: a.Status()}); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-ch:
+			if err := enc.Encode(ev); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -362,6 +462,47 @@ func (c *LocalClient) do(ctx context.Context, method, path string, body any, out
 func (c *LocalClient) Status(ctx context.Context) (map[string]any, error) {
 	var v map[string]any
 	return v, c.do(ctx, http.MethodGet, "/v1/status", nil, &v)
+}
+
+// Netcheck probes all candidate relays and returns RTT measurements.
+func (c *LocalClient) Netcheck(ctx context.Context) (RelayNetcheckReport, error) {
+	var v RelayNetcheckReport
+	return v, c.do(ctx, http.MethodGet, "/v1/netcheck", nil, &v)
+}
+
+// Watch subscribes to GET /v1/watch NDJSON daemon state events until ctx ends.
+func (c *LocalClient) Watch(ctx context.Context, onEvent func(WatchEvent)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://agentd/v1/watch", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		var ne *net.OpError
+		if errors.As(err, &ne) {
+			return ErrNotRunning
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("watch: HTTP %d", resp.StatusCode)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var ev WatchEvent
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			continue
+		}
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+	if err := sc.Err(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
 }
 
 // Peers lists the directory.

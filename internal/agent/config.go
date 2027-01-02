@@ -82,10 +82,11 @@ type IngressConfig struct {
 		Enabled bool   `yaml:"enabled"`
 		Capture string `yaml:"capture"` // all (default route) | fakeip (only the fake-IP pools)
 		DNS     struct {
-			OverrideSystem    *bool  `yaml:"override_system"`
-			Upstream          []Addr `yaml:"upstream"`
-			StripHTTPSRecords *bool  `yaml:"strip_https_records"`
-			FirefoxCanary     *bool  `yaml:"firefox_canary"`
+			OverrideSystem    *bool    `yaml:"override_system"`
+			SplitDomains      []string `yaml:"split_domains"` // optional Split DNS suffixes (Tailscale /etc/resolver & resolved style)
+			Upstream          []Addr   `yaml:"upstream"`
+			StripHTTPSRecords *bool    `yaml:"strip_https_records"`
+			FirefoxCanary     *bool    `yaml:"firefox_canary"`
 		} `yaml:"dns"`
 		DoHBlock struct {
 			Enabled *bool    `yaml:"enabled"`

@@ -62,6 +62,11 @@ func (o Options) dialTCP(ctx context.Context, addr string) (net.Conn, error) {
 	if o.NetDial != nil {
 		return o.NetDial(ctx, "tcp", addr)
 	}
+	// Honor HTTP_PROXY / HTTPS_PROXY / ALL_PROXY when dialing out from
+	// enterprise networks (inspired by tailscale/net/tshttpproxy).
+	if proxyConn, ok, err := dialViaEnvProxy(ctx, addr); ok {
+		return proxyConn, err
+	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
 }

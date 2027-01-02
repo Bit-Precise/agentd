@@ -18,6 +18,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/health"
 	"agentd/internal/identity"
 	"agentd/internal/policy"
 	"agentd/internal/session"
@@ -104,9 +105,11 @@ func (a *Agent) runSessions(ctx context.Context) {
 		cfg := a.config()
 		cert, body, err := a.pickRelay(ctx, cfg, failures)
 		if err != nil {
+			a.health.SetUnhealthy(health.WarnNoRelayReachable, err.Error())
 			a.setStatus(func(s *sessionStatus) { s.State = "backoff"; s.LastError = err.Error() })
 			a.log.Warn("no relay to connect to", "err", err)
 		} else {
+			a.health.SetHealthy(health.WarnNoRelayReachable)
 			kind := transport.Kind(cfg.Workspace.Relay.Transport.Type)
 			if kind == transport.AutoKind {
 				kind = auto.Current()
@@ -138,6 +141,9 @@ func (a *Agent) runSessions(ctx context.Context) {
 			if errors.As(err, &he) && he.Hello.RetryAfterSeconds > 0 {
 				backoff = time.Duration(he.Hello.RetryAfterSeconds) * time.Second
 			}
+			if err != nil {
+				a.health.SetUnhealthy(health.WarnSessionDisconnected, err.Error())
+			}
 			a.setStatus(func(s *sessionStatus) {
 				s.State = "backoff"
 				if err != nil {
@@ -152,6 +158,12 @@ func (a *Agent) runSessions(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.netChangeWake:
+			// Network interface changed or host woke from sleep: reset backoff
+			// and failures so we reconnect immediately.
+			backoff = time.Second
+			failures = map[string]int{}
+			continue
 		case <-time.After(jitter(backoff)):
 		}
 		if backoff *= 2; backoff > 60*time.Second {
@@ -275,6 +287,7 @@ func (a *Agent) connectOnce(ctx context.Context, cfg *Config, cert *pb.RelayCert
 			switch he.Hello.Status {
 			case pb.Status_NOT_A_MEMBER:
 				a.log.Error("agentserver says this node is not a member; stopping", "message", he.Hello.Message)
+				a.health.SetUnhealthy(health.WarnNodeRemoved, he.Hello.Message)
 				a.stopped.Store(true)
 			case pb.Status_WRONG_RELAY:
 				if c := he.Hello.AssignedRelay; c != nil && a.state.setAssigned(c, a.wsKey, cfg.Workspace.Domain) {
@@ -288,7 +301,11 @@ func (a *Agent) connectOnce(ctx context.Context, cfg *Config, cert *pb.RelayCert
 	}
 	if skew := time.Since(time.Unix(int64(sh.ServerTime), 0)); skew > time.Minute || skew < -time.Minute {
 		a.log.Warn("clock differs from the relay", "skew", skew.Round(time.Second))
+		a.health.SetUnhealthy(health.WarnClockSkew, "clock skew "+skew.Round(time.Second).String())
 		a.setStatus(func(s *sessionStatus) { s.ClockSkew = skew.Round(time.Second).String() })
+	} else {
+		a.health.SetHealthy(health.WarnClockSkew)
+		a.setStatus(func(s *sessionStatus) { s.ClockSkew = "" })
 	}
 	mux, err := session.NewMux(conn, true)
 	if err != nil {
@@ -313,6 +330,8 @@ func (a *Agent) connectOnce(ctx context.Context, cfg *Config, cert *pb.RelayCert
 		a.setSession(nil)
 		close(as.done)
 	}()
+	a.health.SetHealthy(health.WarnSessionDisconnected)
+	a.health.SetHealthy(health.WarnNoRelayReachable)
 	a.setStatus(func(s *sessionStatus) { s.State = "ready"; s.Since = time.Now(); s.LastError = "" })
 	a.log.Info("session ready", "relay", body.Name, "name", sh.Name, "transport", kind)
 	if sh.Name != "" && sh.Name != cfg.Metadata.Name {
@@ -333,6 +352,31 @@ func (a *Agent) connectOnce(ctx context.Context, cfg *Config, cert *pb.RelayCert
 		case <-ctx.Done():
 			mux.Close()
 		case <-as.done:
+		}
+	}()
+	// Periodic multi-relay netcheck with hysteresis (when >=2 relays exist).
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-as.done:
+				return
+			case <-t.C:
+				if len(a.state.relayChoice()) < 2 {
+					continue
+				}
+				pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+				best, _ := a.probeAllRelays(pctx, as.relayKey)
+				cancel()
+				if len(best) > 0 && string(best) != string(as.relayKey) {
+					a.log.Info("netcheck found significantly faster relay; switching")
+					mux.Close()
+					return
+				}
+			}
 		}
 	}()
 	for {
@@ -400,13 +444,17 @@ func (a *Agent) handleSigned(as *activeSession, cfg *Config, msg *pb.ControlMess
 		a.state.advertised = r
 		a.state.mu.Unlock()
 		if r.Status != pb.Status_OK || len(r.RejectedServices) > 0 {
+			a.health.SetUnhealthy(health.WarnAdvertiseRejected, fmt.Sprintf("%s: %s (rejected=%v)", r.Status, r.Message, r.RejectedServices))
 			a.log.Warn("advertise result", "status", r.Status, "message", r.Message, "rejected_services", r.RejectedServices)
+		} else {
+			a.health.SetHealthy(health.WarnAdvertiseRejected)
 		}
 	case *pb.ControlMessage_Notice:
 		n := x.Notice
 		switch n.Kind {
 		case pb.Notice_REMOVED:
 			a.log.Error("this node was removed from the workspace", "message", n.Message)
+			a.health.SetUnhealthy(health.WarnNodeRemoved, n.Message)
 			a.stopped.Store(true)
 			as.mux.Close()
 		case pb.Notice_RENAMED:

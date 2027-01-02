@@ -469,4 +469,5 @@ func (a *Agent) onDirectoryChange() {
 	if a.mcp != nil {
 		go a.mcp.Refresh(context.Background())
 	}
+	a.emitWatch("directory")
 }

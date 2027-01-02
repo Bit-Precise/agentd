@@ -92,6 +92,8 @@ roles:
                                    # 这样校外解析不到的内网域名也能建立连接进入 TUN，SSH 这种没有 SNI 的协议也能从 fake-IP 映射拿到域名；
                                    # 其他域名转发上游、返回真实地址。代理模式（HTTP / SOCKS5 / agentd connect）自带域名，不需要它
         override_system: true      # [默认 true] 接管系统 DNS：elevator 把系统解析器指向内置 DNS，并把发往任意地址 53 端口的查询（UDP 与 TCP）重定向过来
+        split_domains: []          # [默认 空=全局接管] 可选 Split DNS 后缀列表（如 ["home.agent.example.com", "ucas.edu.cn"]）；
+                                   # 非空时 macOS 写 /etc/resolver/<domain>、Linux 通过 systemd-resolved 配置 ~<domain>（default-route=no），仅劫持指定后缀而不影响全局 DNS / Captive Portal
         upstream: []               # [默认 空=接管前系统原有的解析器] 其他域名的上游，{ address, port } 列表；查询从物理接口发出，不进 TUN
                                    # 例：[{ address: 1.1.1.1, port: 53 }, { address: 8.8.8.8, port: 53 }]
         strip_https_records: true  # [默认 true] 剥离应答里的 HTTPS（类型 65）与 SVCB 记录，使浏览器拿不到 ECH 配置

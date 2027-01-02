@@ -19,6 +19,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 
 	"agentd/internal/elevator"
+	"agentd/internal/health"
 	"agentd/internal/policy"
 	"agentd/internal/routes"
 	"agentd/internal/sniff"
@@ -115,7 +116,7 @@ func (a *Agent) fakeDomain(name string) bool {
 func (a *Agent) startTUN(ctx context.Context, cfg *Config) error {
 	tc := cfg.Roles.Ingress.TUN
 	override := tc.DNS.OverrideSystem == nil || *tc.DNS.OverrideSystem
-	sess, err := elevator.Open(ctx, cfg.TUNSocket(), cfg.Metadata.Name, 1500, override, tc.Capture == "fakeip")
+	sess, err := elevator.Open(ctx, cfg.TUNSocket(), cfg.Metadata.Name, 1500, override, tc.Capture == "fakeip", tc.DNS.SplitDomains...)
 	if err != nil {
 		return err
 	}
@@ -168,8 +169,13 @@ func (a *Agent) startTUN(ctx context.Context, cfg *Config) error {
 				}
 				a.log.Info("network changed", "physical", np.Interface, "ipv4", np.IPv4)
 				a.publishTUN(t)
+				a.emitWatch("network_change")
 				if s := a.current(); s != nil {
 					s.mux.Close() // reconnect over the new path
+				}
+				select {
+				case a.netChangeWake <- struct{}{}:
+				default:
 				}
 			}
 		}
@@ -178,6 +184,7 @@ func (a *Agent) startTUN(ctx context.Context, cfg *Config) error {
 		sess.Close()
 		t.st.Close()
 		if ctx.Err() == nil {
+			a.health.SetUnhealthy(health.WarnTUNLost, "elevator disconnected; proxy entry points keep working")
 			a.log.Error("lost the elevator; TUN mode stopped (proxy entry points keep working)")
 		}
 	}()

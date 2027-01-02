@@ -18,6 +18,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"agentd/internal/atomicfile"
 	"agentd/internal/identity"
 	"agentd/internal/session"
 	"agentd/internal/tlsutil"
@@ -400,9 +401,9 @@ func writeJoinedConfig(dir, name, domain, wsKey string) error {
 			if err != nil {
 				return err
 			}
-			return os.WriteFile(path, out, 0o600)
+			return atomicfile.WriteFile(path, out, 0o600)
 		}
 	}
 	home, _ := os.UserHomeDir()
-	return os.WriteFile(path, []byte(fmt.Sprintf(configTemplate, name, domain, wsKey, home)), 0o600)
+	return atomicfile.WriteFile(path, []byte(fmt.Sprintf(configTemplate, name, domain, wsKey, home)), 0o600)
 }

@@ -76,7 +76,7 @@ func (d *FrameDevice) MTU() (int, error) { return d.mtu, nil }
 func (d *FrameDevice) Close() error      { return d.c.Close() }
 
 // Open asks the elevator for the TUN device.
-func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fakeOnly bool) (*Session, error) {
+func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fakeOnly bool, splitDomains ...string) (*Session, error) {
 	if socket == "" {
 		socket = DefaultSocket
 	}
@@ -85,7 +85,7 @@ func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fa
 	if err != nil {
 		return nil, fmt.Errorf("the elevator is not running (install it from an administrator shell with `agentd elevator install`): %w", err)
 	}
-	if err := sendLine(c, Request{Op: "open", MTU: mtu, Instance: instance, KeepDNS: !overrideDNS, FakeOnly: fakeOnly}); err != nil {
+	if err := sendLine(c, Request{Op: "open", MTU: mtu, Instance: instance, KeepDNS: !overrideDNS, FakeOnly: fakeOnly, SplitDomains: splitDomains}); err != nil {
 		c.Close()
 		return nil, err
 	}

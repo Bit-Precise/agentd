@@ -18,9 +18,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
+
+	"agentd/internal/atomicfile"
 )
 
 const (
@@ -112,17 +113,10 @@ func ParseKey(data []byte) (PrivateKey, error) {
 }
 
 // SaveKey writes priv in the canonical format with mode 0600, creating the
-// directory (0700) if needed.
+// directory (0700) if needed. Uses atomicfile (temp + fsync + rename).
 func SaveKey(path string, priv PrivateKey) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	content := keyHeader + "private-key: " + base64.RawURLEncoding.EncodeToString(priv.Bytes()) + "\n"
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.WriteFile(path, []byte(content), 0o600)
 }
 
 // LoadOrCreateKey loads path, or generates and saves a new key if the file does

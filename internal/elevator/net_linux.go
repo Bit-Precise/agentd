@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	linuxDevice = "agentd0"
-	linuxTable  = "5200"
-	linuxPref   = "5200"
+	linuxDevice     = "agentd0"
+	linuxTable      = "5200"
+	linuxPref       = "5200"
+	linuxMarkPref   = "5199"
+	linuxBypassMark = "0x5200"
 )
 
 // linuxPhysical reads the main table's IPv4 default route.
@@ -133,7 +135,7 @@ func resolvedActive() bool {
 	return err == nil
 }
 
-func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, error) {
+func setup(mtu int, overrideDNS, fakeOnly bool, splitDomains []string, log *slog.Logger) (*session, error) {
 	phys, err := linuxPhysical()
 	if err != nil {
 		return nil, err
@@ -165,8 +167,9 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 		}
 	}
 	_ = must("-6", "addr", "add", "2001:2::1/48", "dev", linuxDevice)
-	// The device's own traffic (bound to the physical address) keeps using
-	// the original default route; everything else goes to the TUN.
+	// Bypass routing for agentd's own sockets:
+	//   1. fwmark 0x5200 rule (Tailscale netns SO_MARK style) for both IPv4 & IPv6;
+	//   2. source-IP rule fallback for unprivileged agentd without CAP_NET_ADMIN.
 	applyRule := func(p Physical) error {
 		def := []string{"route", "replace", "default", "dev", p.Interface, "table", linuxTable}
 		if p.Gateway != "" {
@@ -174,6 +177,13 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 		}
 		if err := must(def...); err != nil {
 			return err
+		}
+		_ = must("rule", "del", "pref", linuxMarkPref)
+		_ = must("rule", "add", "pref", linuxMarkPref, "fwmark", linuxBypassMark, "lookup", linuxTable)
+		if p.IPv6 != "" {
+			_ = must("-6", "route", "replace", "default", "dev", p.Interface, "table", linuxTable)
+			_ = must("-6", "rule", "del", "pref", linuxMarkPref)
+			_ = must("-6", "rule", "add", "pref", linuxMarkPref, "fwmark", linuxBypassMark, "lookup", linuxTable)
 		}
 		_ = must("rule", "del", "pref", linuxPref)
 		return must("rule", "add", "pref", linuxPref, "from", p.IPv4, "lookup", linuxTable)
@@ -183,8 +193,11 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 		return nil, err
 	}
 	undo = append(undo, func() {
+		_ = must("rule", "del", "pref", linuxMarkPref)
+		_ = must("-6", "rule", "del", "pref", linuxMarkPref)
 		_ = must("rule", "del", "pref", linuxPref)
 		_ = must("route", "flush", "table", linuxTable)
+		_ = must("-6", "route", "flush", "table", linuxTable)
 	})
 	takeover := []string{"0.0.0.0/1", "128.0.0.0/1"}
 	if fakeOnly {
@@ -202,7 +215,31 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 	if !overrideDNS {
 		log.Info("keeping the system DNS (override_system: false)")
 	} else if resolvedActive() {
-		for _, args := range [][]string{{"dns", linuxDevice, "198.18.0.2"}, {"domain", linuxDevice, "~."}, {"default-route", linuxDevice, "yes"}} {
+		var resolvedCmds [][]string
+		if len(splitDomains) > 0 {
+			// Split DNS via systemd-resolved: route only the requested suffixes (~domain)
+			// to 198.18.0.2 without hijacking the host's default DNS route.
+			domArgs := []string{"domain", linuxDevice}
+			for _, raw := range splitDomains {
+				d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+				if d != "" {
+					domArgs = append(domArgs, "~"+d)
+				}
+			}
+			resolvedCmds = [][]string{
+				{"dns", linuxDevice, "198.18.0.2"},
+				domArgs,
+				{"default-route", linuxDevice, "no"},
+			}
+			log.Info("systemd-resolved split DNS configured", "domains", splitDomains)
+		} else {
+			resolvedCmds = [][]string{
+				{"dns", linuxDevice, "198.18.0.2"},
+				{"domain", linuxDevice, "~."},
+				{"default-route", linuxDevice, "yes"},
+			}
+		}
+		for _, args := range resolvedCmds {
 			if _, err := run("resolvectl", args...); err != nil {
 				log.Warn("resolvectl", "err", err)
 			}

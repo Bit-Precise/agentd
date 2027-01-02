@@ -6,11 +6,51 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/sys/unix"
 	wgtun "golang.zx2c4.com/wireguard/tun"
+
+	"agentd/internal/atomicfile"
 )
+
+const darwinResolverHeader = "# agentd split DNS resolver; managed by agentd elevator\n"
+
+// writeDarwinSplitResolvers configures macOS Split DNS via /etc/resolver/<domain>
+// files (inspired by tailscale/net/dns/manager_darwin.go), avoiding global DNS
+// hijacking when only specific workspace/routed suffixes need the built-in DNS.
+func writeDarwinSplitResolvers(dir string, domains []string) ([]string, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	content := []byte(darwinResolverHeader + "nameserver 198.18.0.2\n")
+	var written []string
+	seen := map[string]bool{}
+	for _, raw := range domains {
+		d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if d == "" || seen[d] || strings.ContainsAny(d, "/:\\ \t\r\n") || d == "." || d == ".." {
+			continue
+		}
+		seen[d] = true
+		p := filepath.Join(dir, d)
+		if err := atomicfile.WriteFile(p, content, 0o644); err != nil {
+			removeDarwinSplitResolvers(written)
+			return nil, err
+		}
+		written = append(written, p)
+	}
+	return written, nil
+}
+
+func removeDarwinSplitResolvers(paths []string) {
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err == nil && strings.HasPrefix(string(b), darwinResolverHeader) {
+			_ = os.Remove(p)
+		}
+	}
+}
 
 // darwinPhysical finds the default route that is not ours.
 func darwinPhysical(skip string) (Physical, error) {
@@ -179,7 +219,7 @@ func restoreDNS(d darwinDNS) {
 	flushDNS()
 }
 
-func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, error) {
+func setup(mtu int, overrideDNS, fakeOnly bool, splitDomains []string, log *slog.Logger) (*session, error) {
 	phys, err := darwinPhysical("")
 	if err != nil {
 		return nil, err
@@ -241,7 +281,22 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 		}
 	}
 	dnsState := saved
-	if overrideDNS {
+	useSplit := overrideDNS && len(splitDomains) > 0
+	if useSplit {
+		written, serr := writeDarwinSplitResolvers("/etc/resolver", splitDomains)
+		if serr != nil {
+			log.Warn("write macOS split DNS resolvers; falling back to global DNS", "err", serr)
+			useSplit = false
+		} else {
+			flushDNS()
+			log.Info("macOS split DNS configured", "domains", splitDomains)
+			undo = append(undo, func() {
+				removeDarwinSplitResolvers(written)
+				flushDNS()
+			})
+		}
+	}
+	if overrideDNS && !useSplit {
 		if err := takeOverDNS(saved); err != nil {
 			log.Warn("override system DNS", "err", err)
 		}
@@ -256,14 +311,14 @@ func setup(mtu int, overrideDNS, fakeOnly bool, log *slog.Logger) (*session, err
 			}
 			// A new primary service: give the old one its DNS back and take over the new one.
 			if d, err := readDNS(); err == nil && d.service != dnsState.service {
-				if overrideDNS {
+				if overrideDNS && !useSplit {
 					restoreDNS(dnsState)
 				}
 				dnsState = d
 				if up := d.upstream(); len(up) > 0 && up[0] != "198.18.0.2" {
 					upstream = up
 				}
-				if overrideDNS {
+				if overrideDNS && !useSplit {
 					_ = takeOverDNS(d)
 				}
 			}

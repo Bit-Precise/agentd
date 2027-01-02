@@ -11,6 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"agentd/internal/atomicfile"
 	"agentd/internal/policy"
 	"agentd/internal/wire"
 	"agentd/internal/wire/pb"
@@ -35,6 +36,7 @@ type State struct {
 	relays        []*pb.RelayCert
 	edges         [][]byte // trusted independent agentedge ML-DSA-65 public keys (never mixed into relays)
 	assigned      []byte
+	preferred     []byte // preferred relay key chosen by netcheck (with hysteresis)
 	serverPolicy  *pb.Policy
 	policyVersion uint64
 	advertised    *pb.AdvertiseResult
@@ -297,23 +299,38 @@ type executorView struct {
 	Info     *pb.ExecutorInfo
 }
 
-// relayChoice returns the relay certificates to try, the assigned one first.
+// setPreferredRelay records the lowest-RTT relay selected by netcheck.
+func (s *State) setPreferredRelay(key []byte) {
+	s.mu.Lock()
+	s.preferred = append([]byte(nil), key...)
+	s.mu.Unlock()
+}
+
+// relayChoice returns the relay certificates to try: explicit server assignment
+// first, then netcheck-preferred relay, then remaining valid cached relays.
 func (s *State) relayChoice() []*pb.RelayCert {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var first, rest []*pb.RelayCert
+	var assigned, preferred, rest []*pb.RelayCert
 	for _, c := range s.relays {
 		b, err := wire.DecodeRelayCert(c)
 		if err != nil || time.Unix(int64(b.ExpiresAt), 0).Before(time.Now()) {
 			continue
 		}
-		if bytes.Equal(b.Identity, s.assigned) {
-			first = append(first, c)
-		} else {
+		switch {
+		case len(s.assigned) > 0 && bytes.Equal(b.Identity, s.assigned):
+			assigned = append(assigned, c)
+		case len(s.preferred) > 0 && bytes.Equal(b.Identity, s.preferred):
+			preferred = append(preferred, c)
+		default:
 			rest = append(rest, c)
 		}
 	}
-	return append(first, rest...)
+	out := make([]*pb.RelayCert, 0, len(assigned)+len(preferred)+len(rest))
+	out = append(out, assigned...)
+	out = append(out, preferred...)
+	out = append(out, rest...)
+	return out
 }
 
 // knownRelayBaseURLs returns unique https base URLs extracted from cached relay
@@ -397,11 +414,7 @@ func (s *State) save(path string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicfile.WriteFile(path, b, 0o600)
 }
 
 func (s *State) load(path string, wsKey []byte, workspace string) {

@@ -35,7 +35,9 @@ Usage: agentd [-i instance] [--home dir] <command> [args]
                                         discover relays and join a workspace (- reads token from stdin)
   leave                                 leave the workspace (keeps node.key)
   key show                              print this node's names: agentd://<key> and agentd://<ws>/<name>
-  status                                session, relay, versions
+  status                                session, relay, health, versions
+  netcheck                              probe candidate relays and display RTT table
+  watch                                 stream live daemon status/health/directory events (NDJSON)
   peers                                 directory: members, groups, workspace key (to copy into policies)
   routes                                split-routing table and services
   connect <host> <port>                 bridge stdin/stdout to host:port (ssh ProxyCommand)
@@ -110,6 +112,10 @@ func main() {
 		cliutil.Fatal(keyShow(g))
 	case "status":
 		cliutil.Fatal(status(g))
+	case "netcheck":
+		cliutil.Fatal(netcheckCmd(g))
+	case "watch":
+		cliutil.Fatal(watchCmd(g))
 	case "peers":
 		cliutil.Fatal(peers(g))
 	case "routes":
@@ -217,6 +223,38 @@ func status(g *globals) error {
 	b, _ := json.MarshalIndent(st, "", "  ")
 	fmt.Println(string(b))
 	return nil
+}
+
+func netcheckCmd(g *globals) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rep, err := agent.NewLocalClient(g.dir).Netcheck(ctx)
+	if err != nil {
+		return err
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "RELAY\tURL\tREACHABLE\tRTT(ms)\tPREFERRED\tERROR")
+	for _, r := range rep.Relays {
+		pref := ""
+		if r.Preferred {
+			pref = "*"
+		}
+		rtt := "-"
+		if r.Reachable {
+			rtt = fmt.Sprintf("%.1f", r.RTTMs)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%v\t%s\t%s\t%s\n", r.Name, r.URL, r.Reachable, rtt, pref, r.Error)
+	}
+	return tw.Flush()
+}
+
+func watchCmd(g *globals) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	enc := json.NewEncoder(os.Stdout)
+	return agent.NewLocalClient(g.dir).Watch(ctx, func(ev agent.WatchEvent) {
+		_ = enc.Encode(ev)
+	})
 }
 
 func peers(g *globals) error {

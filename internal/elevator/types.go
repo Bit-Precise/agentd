@@ -2,11 +2,12 @@ package elevator
 
 // Request is sent by agentd.
 type Request struct {
-	Op       string `json:"op"` // "open"
-	MTU      int    `json:"mtu"`
-	Instance string `json:"instance"`
-	KeepDNS  bool   `json:"keep_dns,omitempty"`  // tun.dns.override_system: false
-	FakeOnly bool   `json:"fake_only,omitempty"` // tun.capture: fakeip (no default-route takeover)
+	Op           string   `json:"op"` // "open"
+	MTU          int      `json:"mtu"`
+	Instance     string   `json:"instance"`
+	KeepDNS      bool     `json:"keep_dns,omitempty"`      // tun.dns.override_system: false
+	FakeOnly     bool     `json:"fake_only,omitempty"`     // tun.capture: fakeip (no default-route takeover)
+	SplitDomains []string `json:"split_domains,omitempty"` // optional Split DNS suffixes (Tailscale /etc/resolver & resolved style)
 }
 
 // Physical describes the network the device's own traffic must use.

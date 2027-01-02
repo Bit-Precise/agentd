@@ -101,7 +101,7 @@ func (s *Server) handle(ctx context.Context, uc *net.UnixConn, busy chan struct{
 	if req.MTU < 1280 || req.MTU > 9000 {
 		req.MTU = 1500
 	}
-	sess, err := setup(req.MTU, !req.KeepDNS, req.FakeOnly, s.Log)
+	sess, err := setup(req.MTU, !req.KeepDNS, req.FakeOnly, req.SplitDomains, s.Log)
 	if err != nil {
 		fail(fmt.Sprintf("set up the TUN device: %v", err))
 		s.Log.Error("tun setup failed", "err", err)
@@ -166,8 +166,10 @@ func (s *Session) Close() error {
 }
 
 // Open asks the elevator for the TUN device; overrideDNS points the system
-// resolver at the built-in DNS.
-func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fakeOnly bool) (*Session, error) {
+// resolver at the built-in DNS. When splitDomains is non-empty, the OS
+// configurator routes only those suffixes (Split DNS, inspired by
+// tailscale/net/dns) to 198.18.0.2 instead of hijacking global DNS.
+func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fakeOnly bool, splitDomains ...string) (*Session, error) {
 	if socket == "" {
 		socket = DefaultSocket
 	}
@@ -178,7 +180,7 @@ func Open(ctx context.Context, socket, instance string, mtu int, overrideDNS, fa
 	}
 	uc := nc.(*net.UnixConn)
 	c := &conn{c: uc}
-	if err := c.send(Request{Op: "open", MTU: mtu, Instance: instance, KeepDNS: !overrideDNS, FakeOnly: fakeOnly}, nil); err != nil {
+	if err := c.send(Request{Op: "open", MTU: mtu, Instance: instance, KeepDNS: !overrideDNS, FakeOnly: fakeOnly, SplitDomains: splitDomains}, nil); err != nil {
 		uc.Close()
 		return nil, err
 	}
