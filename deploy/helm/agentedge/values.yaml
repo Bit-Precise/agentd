@@ -1,0 +1,79 @@
+# Images: <registry>/<repository>/agentedge:<tag>
+image:
+  registry: ghcr.io
+  repository: bit-precise/agentd
+  tag: ""                 # defaults to Chart.appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Stateless horizontal replicas sharing one logical edge site identity and
+# persisted ML-DSA-65 data-plane key Secret.
+replicas: 2
+
+# Optional local overrides; when name is omitted, agentserver returns the
+# authoritative edge_name bound to joinToken during Enroll.
+edge:
+  name: ""                # logical site name (RFC 1123 label, e.g. edge-sg)
+  # Externally reachable PQ SPIFFE mTLS address (host:port) that any relay in
+  # any cluster can dial to forward member HTTP streams (e.g. edge-sg.example.com:443).
+  # Leaving empty falls back to the in-cluster Service DNS name.
+  internalUrl: ""
+
+# Bound one-time join token returned by POST /api/v1/admin/edges (or
+# POST /api/v1/admin/edges/{edgeId}/tokens). Prefer existingSecret in GitOps.
+joinToken: ""
+existingSecret: ""        # Secret containing key `join-token`
+existingSecretKey: join-token
+# Optional pre-created Secret holding key `key` (32-byte ML-DSA-65 seed).
+# When empty, the chart generates and preserves `<fullname>-key` across upgrades.
+existingKeySecret: ""
+
+# Control plane connection (ControlService gRPC over PQ TLS 1.3 + ML-DSA-65).
+control:
+  grpcAddr: agentd-agentserver.agentd.svc.cluster.local:8443
+  serverName: ""          # optional TLS SNI override
+  authMode: mtls          # mtls | bearer
+  caFetchUrl: http://agentd-agentserver.agentd.svc.cluster.local:7800/.well-known/control-ca.pem
+  # Optional pre-mounted control CA Secret (key: ca.crt) instead of caFetchUrl.
+  caSecretName: ""
+  caSecretKey: ca.crt
+
+service:
+  type: ClusterIP         # ClusterIP (with Gateway TLSRoute Passthrough) | LoadBalancer
+  httpsPort: 443
+  memberPort: 8444
+  opsPort: 9090
+  annotations: {}
+  loadBalancerIP: ""
+
+# Public / internal wildcard HTTPS entry for Workspace HTTP services (*.<ws>).
+# MUST be L4 TLS Passthrough (TLSRoute) because agentedge terminates workspace
+# wildcard TLS directly using in-memory keys pushed by agentserver.
+tlsRoute:
+  enabled: false
+  hostnames: []           # e.g. ["*.agent.example.com"]
+  parentRefs: []
+  annotations: {}
+  labels: {}
+
+# Optional L4 TLS Passthrough route exposing the :8444 member PQ mTLS port so
+# relays in any cluster (colocated or remote) can dial this edge via internalUrl.
+memberTLSRoute:
+  enabled: false
+  hostnames: []           # e.g. ["edge-sg.agent.example.com"]
+  parentRefs: []
+  annotations: {}
+  labels: {}
+
+cache:
+  ttl: 60s
+  maxEntries: 100000
+
+log:
+  level: info
+  format: json
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

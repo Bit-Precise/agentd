@@ -229,6 +229,8 @@ type EnrollResponse struct {
 	RelayName       string                 `protobuf:"bytes,7,opt,name=relay_name,json=relayName,proto3" json:"relay_name,omitempty"`                      // 仅 Relay：控制面分配/绑定的权威 relay 名称
 	RelayDomain     string                 `protobuf:"bytes,8,opt,name=relay_domain,json=relayDomain,proto3" json:"relay_domain,omitempty"`                // 仅 Relay：控制面绑定的精确单域名
 	RelayUrl        string                 `protobuf:"bytes,9,opt,name=relay_url,json=relayUrl,proto3" json:"relay_url,omitempty"`                         // 仅 Relay：控制面绑定的对外 HTTPS URL
+	EdgeName        string                 `protobuf:"bytes,10,opt,name=edge_name,json=edgeName,proto3" json:"edge_name,omitempty"`                        // 仅 Edge：控制面分配/绑定的权威逻辑 edge 名称
+	EdgeInternalUrl string                 `protobuf:"bytes,11,opt,name=edge_internal_url,json=edgeInternalUrl,proto3" json:"edge_internal_url,omitempty"` // 仅 Edge：控制面配置的权威对外内部成员入口地址（可覆盖本地配置）
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -322,6 +324,20 @@ func (x *EnrollResponse) GetRelayDomain() string {
 func (x *EnrollResponse) GetRelayUrl() string {
 	if x != nil {
 		return x.RelayUrl
+	}
+	return ""
+}
+
+func (x *EnrollResponse) GetEdgeName() string {
+	if x != nil {
+		return x.EdgeName
+	}
+	return ""
+}
+
+func (x *EnrollResponse) GetEdgeInternalUrl() string {
+	if x != nil {
+		return x.EdgeInternalUrl
 	}
 	return ""
 }
@@ -1215,7 +1231,7 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\fissue_bearer\x18\a \x01(\bR\vissueBearer\"I\n" +
 	"\x10EdgeRegistration\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
-	"\finternal_url\x18\x02 \x01(\tR\vinternalUrl\"\xbe\x02\n" +
+	"\finternal_url\x18\x02 \x01(\tR\vinternalUrl\"\x87\x03\n" +
 	"\x0eEnrollResponse\x12\x1b\n" +
 	"\tspiffe_id\x18\x01 \x01(\tR\bspiffeId\x12\x19\n" +
 	"\bcert_pem\x18\x02 \x01(\fR\acertPem\x12\x1e\n" +
@@ -1226,7 +1242,10 @@ const file_agentd_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"relay_name\x18\a \x01(\tR\trelayName\x12!\n" +
 	"\frelay_domain\x18\b \x01(\tR\vrelayDomain\x12\x1b\n" +
-	"\trelay_url\x18\t \x01(\tR\brelayUrl\"P\n" +
+	"\trelay_url\x18\t \x01(\tR\brelayUrl\x12\x1b\n" +
+	"\tedge_name\x18\n" +
+	" \x01(\tR\bedgeName\x12*\n" +
+	"\x11edge_internal_url\x18\v \x01(\tR\x0fedgeInternalUrl\"P\n" +
 	"\tReportAck\x12)\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x11.agentd.v1.StatusR\x06status\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"X\n" +

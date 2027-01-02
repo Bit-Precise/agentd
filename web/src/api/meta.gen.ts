@@ -4879,6 +4879,560 @@ export const meta: Meta = {
           "$name": "RelayCert"
         }
       }
+    },
+    "listEdges": {
+      "id": "listEdges",
+      "method": "GET",
+      "path": "/edges",
+      "tag": "edges",
+      "summary": "列出 edge 站点",
+      "description": "`connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。",
+      "pathParams": [],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "internal_url",
+            "status",
+            "connected"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "registering",
+                "active",
+                "draining",
+                "disabled",
+                "failed",
+                "deleted"
+              ],
+              "$name": "EdgeStatus"
+            },
+            "name": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            },
+            "public_key": {
+              "type": "string",
+              "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+              "pattern": "^[A-Za-z0-9_-]{2603}$",
+              "$name": "PublicKey"
+            },
+            "internal_url": {
+              "type": "string",
+              "description": "供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）"
+            },
+            "connected": {
+              "type": "boolean",
+              "description": "edge 控制面租约是否在线"
+            },
+            "connected_since": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "connected_relays": {
+              "type": "array",
+              "readOnly": true,
+              "items": {
+                "type": "string"
+              },
+              "description": "当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表"
+            },
+            "relay_rtt_ms": {
+              "type": "object",
+              "readOnly": true,
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "description": "到各活跃 relay 隧道的实测 RTT（毫秒）"
+            }
+          },
+          "$name": "Edge"
+        }
+      }
+    },
+    "registerEdge": {
+      "id": "registerEdge",
+      "method": "POST",
+      "path": "/edges",
+      "tag": "edges",
+      "summary": "预注册独立 edge 站点",
+      "description": "按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），\n签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。\n",
+      "pathParams": [],
+      "query": [],
+      "body": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "internal_url": {
+            "type": "string",
+            "description": "可选对外 PQ mTLS 成员入口地址（`host:port`，如 `edge-sg.example.com:443`）；也可留空由 agentedge 上报"
+          },
+          "ttl": {
+            "type": "string",
+            "description": "一次性加入令牌有效期，Go duration，默认 24h"
+          }
+        },
+        "$name": "EdgeCreate"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "registering",
+              "active",
+              "draining",
+              "disabled",
+              "failed",
+              "deleted"
+            ],
+            "$name": "EdgeStatus"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "internal_url": {
+            "type": "string",
+            "description": "供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）"
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "edge 控制面租约是否在线"
+          },
+          "connected_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "connected_relays": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表"
+          },
+          "relay_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃 relay 隧道的实测 RTT（毫秒）"
+          },
+          "join_token": {
+            "type": "string",
+            "description": "严格绑定到该 edge 站点的一次性加入令牌；只返回这一次，传给独立部署的 agentedge"
+          },
+          "token_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "internal_url",
+          "status",
+          "connected",
+          "join_token",
+          "token_expires_at"
+        ],
+        "$name": "EdgeCreated"
+      }
+    },
+    "listEdgeTokens": {
+      "id": "listEdgeTokens",
+      "method": "GET",
+      "path": "/edges/tokens",
+      "tag": "edges",
+      "summary": "列出未使用的 edge 注册令牌",
+      "description": "",
+      "pathParams": [],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "edge_name",
+            "status",
+            "expires_at",
+            "created_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "edge_id": {
+              "type": "string",
+              "format": "uuid",
+              "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+              "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+              "$name": "Uuid"
+            },
+            "edge_name": {
+              "type": "string",
+              "description": "RFC 1123 label，小写，≤ 63 字符",
+              "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+              "$name": "Label"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "used",
+                "expired",
+                "revoked",
+                "deleted"
+              ],
+              "$name": "EdgeTokenStatus"
+            },
+            "expires_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "$name": "EdgeToken"
+        }
+      }
+    },
+    "revokeEdgeToken": {
+      "id": "revokeEdgeToken",
+      "method": "DELETE",
+      "path": "/edges/tokens/{tokenId}",
+      "tag": "edges",
+      "summary": "作废 edge 注册令牌",
+      "description": "",
+      "pathParams": [
+        "tokenId"
+      ],
+      "query": [],
+      "bodyRequired": false
+    },
+    "createEdgeToken": {
+      "id": "createEdgeToken",
+      "method": "POST",
+      "path": "/edges/{edgeId}/tokens",
+      "tag": "edges",
+      "summary": "为指定 edge 站点重新签发一次性加入令牌",
+      "description": "为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。",
+      "pathParams": [
+        "edgeId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "properties": {
+          "ttl": {
+            "type": "string",
+            "description": "Go duration，默认 24h"
+          }
+        },
+        "$name": "EdgeTokenCreate"
+      },
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "edge_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "edge_name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "used",
+              "expired",
+              "revoked",
+              "deleted"
+            ],
+            "$name": "EdgeTokenStatus"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "token": {
+            "type": "string",
+            "description": "令牌明文，只返回这一次；写进 agentedge 配置的 control.join_token_env"
+          }
+        },
+        "required": [
+          "id",
+          "edge_name",
+          "status",
+          "expires_at",
+          "created_at",
+          "token"
+        ],
+        "$name": "EdgeTokenCreated"
+      }
+    },
+    "getEdge": {
+      "id": "getEdge",
+      "method": "GET",
+      "path": "/edges/{edgeId}",
+      "tag": "edges",
+      "summary": "查看 edge 站点",
+      "description": "",
+      "pathParams": [
+        "edgeId"
+      ],
+      "query": [],
+      "bodyRequired": false,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "internal_url",
+          "status",
+          "connected"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "registering",
+              "active",
+              "draining",
+              "disabled",
+              "failed",
+              "deleted"
+            ],
+            "$name": "EdgeStatus"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "internal_url": {
+            "type": "string",
+            "description": "供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）"
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "edge 控制面租约是否在线"
+          },
+          "connected_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "connected_relays": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表"
+          },
+          "relay_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃 relay 隧道的实测 RTT（毫秒）"
+          }
+        },
+        "$name": "Edge"
+      }
+    },
+    "updateEdge": {
+      "id": "updateEdge",
+      "method": "PUT",
+      "path": "/edges/{edgeId}",
+      "tag": "edges",
+      "summary": "更新 edge 站点配置",
+      "description": "更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。",
+      "pathParams": [
+        "edgeId"
+      ],
+      "query": [],
+      "body": {
+        "type": "object",
+        "properties": {
+          "internal_url": {
+            "type": "string",
+            "description": "更新对外 PQ mTLS 成员入口地址（`host:port`）"
+          }
+        },
+        "$name": "EdgeUpdate"
+      },
+      "bodyRequired": true,
+      "response": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "internal_url",
+          "status",
+          "connected"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "registering",
+              "active",
+              "draining",
+              "disabled",
+              "failed",
+              "deleted"
+            ],
+            "$name": "EdgeStatus"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "internal_url": {
+            "type": "string",
+            "description": "供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）"
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "edge 控制面租约是否在线"
+          },
+          "connected_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "connected_relays": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表"
+          },
+          "relay_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃 relay 隧道的实测 RTT（毫秒）"
+          }
+        },
+        "$name": "Edge"
+      }
+    },
+    "removeEdge": {
+      "id": "removeEdge",
+      "method": "DELETE",
+      "path": "/edges/{edgeId}",
+      "tag": "edges",
+      "summary": "注销 edge 站点",
+      "description": "删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。",
+      "pathParams": [
+        "edgeId"
+      ],
+      "query": [],
+      "bodyRequired": false
     }
   },
   "resources": [
@@ -6116,6 +6670,161 @@ export const meta: Meta = {
       "itemActions": [],
       "collectionActions": [],
       "label": "relay tokens"
+    },
+    {
+      "key": "edges",
+      "tag": "edges",
+      "title": "独立部署的 agentedge HTTP 边缘站点注册、绑定加入令牌与运行状态",
+      "scope": "global",
+      "list": "listEdges",
+      "item": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "internal_url",
+          "status",
+          "connected"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "registering",
+              "active",
+              "draining",
+              "disabled",
+              "failed",
+              "deleted"
+            ],
+            "$name": "EdgeStatus"
+          },
+          "name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "public_key": {
+            "type": "string",
+            "description": "ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符",
+            "pattern": "^[A-Za-z0-9_-]{2603}$",
+            "$name": "PublicKey"
+          },
+          "internal_url": {
+            "type": "string",
+            "description": "供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）"
+          },
+          "connected": {
+            "type": "boolean",
+            "description": "edge 控制面租约是否在线"
+          },
+          "connected_since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "connected_relays": {
+            "type": "array",
+            "readOnly": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表"
+          },
+          "relay_rtt_ms": {
+            "type": "object",
+            "readOnly": true,
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "到各活跃 relay 隧道的实测 RTT（毫秒）"
+          }
+        },
+        "$name": "Edge"
+      },
+      "idField": "id",
+      "idParam": "edgeId",
+      "create": "registerEdge",
+      "get": "getEdge",
+      "remove": "removeEdge",
+      "itemActions": [
+        "createEdgeToken",
+        "updateEdge"
+      ],
+      "collectionActions": [],
+      "label": "edges"
+    },
+    {
+      "key": "edges-tokens",
+      "tag": "edges",
+      "title": "独立部署的 agentedge HTTP 边缘站点注册、绑定加入令牌与运行状态",
+      "scope": "global",
+      "list": "listEdgeTokens",
+      "item": {
+        "type": "object",
+        "required": [
+          "id",
+          "edge_name",
+          "status",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "edge_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$",
+            "$name": "Uuid"
+          },
+          "edge_name": {
+            "type": "string",
+            "description": "RFC 1123 label，小写，≤ 63 字符",
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+            "$name": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "used",
+              "expired",
+              "revoked",
+              "deleted"
+            ],
+            "$name": "EdgeTokenStatus"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "$name": "EdgeToken"
+      },
+      "idField": "id",
+      "idParam": "tokenId",
+      "remove": "revokeEdgeToken",
+      "itemActions": [],
+      "collectionActions": [],
+      "label": "edge tokens"
     }
   ],
   "singletons": [

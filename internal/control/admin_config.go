@@ -531,3 +531,263 @@ func (a *Admin) RevokeRelayToken(ctx context.Context, req adminapi.RevokeRelayTo
 	}
 	return adminapi.RevokeRelayToken404JSONResponse{NotFoundJSONResponse: notFoundErr("relay token")}, nil
 }
+
+// ---------------------------------------------------------------- edge resources
+
+func normalizeEdgeInternalURL(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	v = strings.TrimPrefix(v, "tls://")
+	v = strings.TrimPrefix(v, "https://")
+	v = strings.TrimPrefix(v, "tcp://")
+	v = strings.TrimSuffix(v, "/")
+	host, portStr, err := net.SplitHostPort(v)
+	if err != nil {
+		return "", fmt.Errorf("internal_url must be host:port: %w", err)
+	}
+	if strings.TrimSpace(host) == "" {
+		return "", errors.New("internal_url host must not be empty")
+	}
+	p, perr := strconv.Atoi(portStr)
+	if perr != nil || p < 1 || p > 65535 {
+		return "", fmt.Errorf("invalid port %q in internal_url", portStr)
+	}
+	return net.JoinHostPort(strings.ToLower(strings.TrimSuffix(host, ".")), portStr), nil
+}
+
+func (a *Admin) apiEdge(e store.Edge) adminapi.Edge {
+	connected, since := a.C.EdgeConnected(e.Name)
+	var status adminapi.EdgeStatus
+	switch {
+	case len(e.PublicKey) == 0:
+		status = adminapi.EdgeStatusRegistering
+	case !connected:
+		if e.Status == "registering" || e.Status == "draining" || e.Status == "disabled" {
+			status = adminapi.EdgeStatus(e.Status)
+		} else {
+			status = adminapi.EdgeStatusFailed
+		}
+	default:
+		status = adminapi.EdgeStatusActive
+	}
+	out := adminapi.Edge{
+		Id:          idFor("edge", e.Name),
+		Name:        e.Name,
+		InternalUrl: e.InternalURL,
+		Connected:   connected,
+		Status:      status,
+	}
+	if len(e.PublicKey) > 0 {
+		pk := wireKey(e.PublicKey)
+		out.PublicKey = &pk
+	}
+	if connected {
+		out.ConnectedSince = &since
+		relays := a.C.EdgeConnectedRelays(e.Name)
+		out.ConnectedRelays = &relays
+		if rtts := a.C.EdgeRelayRTTs(e.Name); len(rtts) > 0 {
+			out.RelayRttMs = &rtts
+		}
+	}
+	return out
+}
+
+func (a *Admin) resolveEdge(ctx context.Context, id string) (store.Edge, error) {
+	if e, err := a.C.st.GetEdge(ctx, id); err == nil {
+		return e, nil
+	}
+	es, err := a.C.st.ListEdges(ctx)
+	if err != nil {
+		return store.Edge{}, err
+	}
+	for _, e := range es {
+		if idFor("edge", e.Name) == id {
+			return e, nil
+		}
+	}
+	return store.Edge{}, store.ErrNotFound
+}
+
+func (a *Admin) ListEdges(ctx context.Context, _ adminapi.ListEdgesRequestObject) (adminapi.ListEdgesResponseObject, error) {
+	es, err := a.C.st.ListEdges(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := adminapi.ListEdges200JSONResponse{}
+	for _, e := range es {
+		out = append(out, a.apiEdge(e))
+	}
+	return out, nil
+}
+
+func (a *Admin) RegisterEdge(ctx context.Context, req adminapi.RegisterEdgeRequestObject) (adminapi.RegisterEdgeResponseObject, error) {
+	b := req.Body
+	if b == nil || !identity.ValidLabel(b.Name) {
+		return adminapi.RegisterEdge400JSONResponse{BadRequestJSONResponse: badRequest("edge name must be an RFC 1123 label")}, nil
+	}
+	internalURL := ""
+	if b.InternalUrl != nil {
+		u, err := normalizeEdgeInternalURL(*b.InternalUrl)
+		if err != nil {
+			return adminapi.RegisterEdge400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
+		}
+		internalURL = u
+	}
+	ttl, err := parseTTL(b.Ttl, 24*time.Hour)
+	if err != nil || ttl <= 0 {
+		return adminapi.RegisterEdge400JSONResponse{BadRequestJSONResponse: badRequest("invalid ttl duration")}, nil
+	}
+	e := store.Edge{
+		Name:        b.Name,
+		InternalURL: internalURL,
+		Status:      "registering",
+	}
+	if err := a.C.st.CreateEdge(ctx, e); err != nil {
+		code, c := classify(err)
+		if code == 409 {
+			if c == "CONFLICT" {
+				c = "NAME_TAKEN"
+			}
+			return adminapi.RegisterEdge409JSONResponse(apiErr(c, err.Error())), nil
+		}
+		return nil, err
+	}
+	plain := randomToken()
+	exp := time.Now().Add(ttl)
+	tok := store.EdgeToken{
+		ID:        uuid.NewString(),
+		EdgeName:  b.Name,
+		Hash:      store.HashToken(plain),
+		ExpiresAt: exp,
+	}
+	if err := a.C.st.CreateEdgeToken(ctx, tok); err != nil {
+		return nil, err
+	}
+	e, _ = a.C.st.GetEdge(ctx, b.Name)
+	view := a.apiEdge(e)
+	return adminapi.RegisterEdge201JSONResponse{
+		Id:              view.Id,
+		Name:            view.Name,
+		PublicKey:       view.PublicKey,
+		InternalUrl:     view.InternalUrl,
+		Connected:       view.Connected,
+		Status:          view.Status,
+		ConnectedSince:  view.ConnectedSince,
+		ConnectedRelays: view.ConnectedRelays,
+		RelayRttMs:      view.RelayRttMs,
+		JoinToken:       plain,
+		TokenExpiresAt:  exp,
+	}, nil
+}
+
+func (a *Admin) GetEdge(ctx context.Context, req adminapi.GetEdgeRequestObject) (adminapi.GetEdgeResponseObject, error) {
+	e, err := a.resolveEdge(ctx, req.EdgeId)
+	if err != nil {
+		return adminapi.GetEdge404JSONResponse{NotFoundJSONResponse: notFoundErr("edge")}, nil
+	}
+	return adminapi.GetEdge200JSONResponse(a.apiEdge(e)), nil
+}
+
+func (a *Admin) UpdateEdge(ctx context.Context, req adminapi.UpdateEdgeRequestObject) (adminapi.UpdateEdgeResponseObject, error) {
+	if req.Body == nil {
+		return adminapi.UpdateEdge400JSONResponse{BadRequestJSONResponse: badRequest("empty body")}, nil
+	}
+	cur, err := a.resolveEdge(ctx, req.EdgeId)
+	if err != nil {
+		return adminapi.UpdateEdge404JSONResponse{NotFoundJSONResponse: notFoundErr("edge")}, nil
+	}
+	internalURL := cur.InternalURL
+	if req.Body.InternalUrl != nil {
+		u, uerr := normalizeEdgeInternalURL(*req.Body.InternalUrl)
+		if uerr != nil {
+			return adminapi.UpdateEdge400JSONResponse{BadRequestJSONResponse: badRequest(uerr.Error())}, nil
+		}
+		internalURL = u
+	}
+	updated, err := a.C.st.UpdateEdge(ctx, cur.Name, internalURL)
+	if err != nil {
+		return nil, err
+	}
+	go a.C.BroadcastRoster(context.Background())
+	return adminapi.UpdateEdge200JSONResponse(a.apiEdge(updated)), nil
+}
+
+func (a *Admin) RemoveEdge(ctx context.Context, req adminapi.RemoveEdgeRequestObject) (adminapi.RemoveEdgeResponseObject, error) {
+	e, err := a.resolveEdge(ctx, req.EdgeId)
+	if err != nil {
+		return adminapi.RemoveEdge404JSONResponse{NotFoundJSONResponse: notFoundErr("edge")}, nil
+	}
+	if connected, _ := a.C.EdgeConnected(e.Name); connected {
+		return adminapi.RemoveEdge409JSONResponse(apiErr("EDGE_IN_USE", "edge is still connected")), nil
+	}
+	if err := a.C.st.DeleteEdge(ctx, e.Name); err != nil {
+		return nil, err
+	}
+	go a.C.BroadcastRoster(context.Background())
+	go a.C.NotifyAllWorkspacesChanged(context.Background())
+	return adminapi.RemoveEdge204Response{}, nil
+}
+
+func (a *Admin) ListEdgeTokens(ctx context.Context, _ adminapi.ListEdgeTokensRequestObject) (adminapi.ListEdgeTokensResponseObject, error) {
+	ts, err := a.C.st.ListEdgeTokens(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := adminapi.ListEdgeTokens200JSONResponse{}
+	for _, t := range ts {
+		out = append(out, adminapi.EdgeToken{
+			Id:        idFor("edge-token", t.ID),
+			EdgeId:    ptr(idFor("edge", t.EdgeName)),
+			EdgeName:  t.EdgeName,
+			ExpiresAt: t.ExpiresAt,
+			CreatedAt: t.CreatedAt,
+			Status:    adminapi.EdgeTokenStatus("active"),
+		})
+	}
+	return out, nil
+}
+
+func (a *Admin) CreateEdgeToken(ctx context.Context, req adminapi.CreateEdgeTokenRequestObject) (adminapi.CreateEdgeTokenResponseObject, error) {
+	e, err := a.resolveEdge(ctx, req.EdgeId)
+	if err != nil {
+		return adminapi.CreateEdgeToken404JSONResponse{NotFoundJSONResponse: notFoundErr("edge")}, nil
+	}
+	var p *string
+	if req.Body != nil {
+		p = req.Body.Ttl
+	}
+	ttl, err := parseTTL(p, 24*time.Hour)
+	if err != nil || ttl <= 0 {
+		return nil, err
+	}
+	plain := randomToken()
+	now := time.Now()
+	t := store.EdgeToken{ID: uuid.NewString(), EdgeName: e.Name, Hash: store.HashToken(plain), ExpiresAt: now.Add(ttl)}
+	if err := a.C.st.CreateEdgeToken(ctx, t); err != nil {
+		return nil, err
+	}
+	return adminapi.CreateEdgeToken201JSONResponse{
+		Id:        idFor("edge-token", t.ID),
+		EdgeId:    ptr(idFor("edge", e.Name)),
+		EdgeName:  e.Name,
+		ExpiresAt: t.ExpiresAt,
+		CreatedAt: now,
+		Status:    adminapi.EdgeTokenStatus("active"),
+		Token:     plain,
+	}, nil
+}
+
+func (a *Admin) RevokeEdgeToken(ctx context.Context, req adminapi.RevokeEdgeTokenRequestObject) (adminapi.RevokeEdgeTokenResponseObject, error) {
+	ts, _ := a.C.st.ListEdgeTokens(ctx)
+	for _, t := range ts {
+		if t.ID == req.TokenId || idFor("edge-token", t.ID) == req.TokenId {
+			if err := a.C.st.DeleteEdgeToken(ctx, t.ID); err != nil {
+				return nil, err
+			}
+			return adminapi.RevokeEdgeToken204Response{}, nil
+		}
+	}
+	return adminapi.RevokeEdgeToken404JSONResponse{NotFoundJSONResponse: notFoundErr("edge token")}, nil
+}

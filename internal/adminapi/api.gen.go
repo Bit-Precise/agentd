@@ -472,6 +472,63 @@ func (e DomainStatus) Valid() bool {
 	}
 }
 
+// Defines values for EdgeStatus.
+const (
+	EdgeStatusActive      EdgeStatus = "active"
+	EdgeStatusDeleted     EdgeStatus = "deleted"
+	EdgeStatusDisabled    EdgeStatus = "disabled"
+	EdgeStatusDraining    EdgeStatus = "draining"
+	EdgeStatusFailed      EdgeStatus = "failed"
+	EdgeStatusRegistering EdgeStatus = "registering"
+)
+
+// Valid indicates whether the value is a known member of the EdgeStatus enum.
+func (e EdgeStatus) Valid() bool {
+	switch e {
+	case EdgeStatusActive:
+		return true
+	case EdgeStatusDeleted:
+		return true
+	case EdgeStatusDisabled:
+		return true
+	case EdgeStatusDraining:
+		return true
+	case EdgeStatusFailed:
+		return true
+	case EdgeStatusRegistering:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for EdgeTokenStatus.
+const (
+	EdgeTokenStatusActive  EdgeTokenStatus = "active"
+	EdgeTokenStatusDeleted EdgeTokenStatus = "deleted"
+	EdgeTokenStatusExpired EdgeTokenStatus = "expired"
+	EdgeTokenStatusRevoked EdgeTokenStatus = "revoked"
+	EdgeTokenStatusUsed    EdgeTokenStatus = "used"
+)
+
+// Valid indicates whether the value is a known member of the EdgeTokenStatus enum.
+func (e EdgeTokenStatus) Valid() bool {
+	switch e {
+	case EdgeTokenStatusActive:
+		return true
+	case EdgeTokenStatusDeleted:
+		return true
+	case EdgeTokenStatusExpired:
+		return true
+	case EdgeTokenStatusRevoked:
+		return true
+	case EdgeTokenStatusUsed:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GroupStatus.
 const (
 	GroupStatusActive   GroupStatus = "active"
@@ -1305,6 +1362,127 @@ type DNSProviderWriteKind string
 // DomainStatus 域名就绪状态；仅当绑定的 DNSProvider=ready（且 zone 覆盖域名）且 CertificateIssuer=ready 时为 ready。
 type DomainStatus string
 
+// Edge defines model for Edge.
+type Edge struct {
+	// Connected edge 控制面租约是否在线
+	Connected bool `json:"connected"`
+
+	// ConnectedRelays 当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表
+	ConnectedRelays *[]string  `json:"connected_relays,omitempty"`
+	ConnectedSince  *time.Time `json:"connected_since,omitempty"`
+
+	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	Id Uuid `json:"id"`
+
+	// InternalUrl 供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）
+	InternalUrl string `json:"internal_url"`
+
+	// Name RFC 1123 label，小写，≤ 63 字符
+	Name Label `json:"name"`
+
+	// PublicKey ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
+	PublicKey *PublicKey `json:"public_key,omitempty"`
+
+	// RelayRttMs 到各活跃 relay 隧道的实测 RTT（毫秒）
+	RelayRttMs *map[string]int `json:"relay_rtt_ms,omitempty"`
+	Status     EdgeStatus      `json:"status"`
+}
+
+// EdgeCreate defines model for EdgeCreate.
+type EdgeCreate struct {
+	// InternalUrl 可选对外 PQ mTLS 成员入口地址（`host:port`，如 `edge-sg.example.com:443`）；也可留空由 agentedge 上报
+	InternalUrl *string `json:"internal_url,omitempty"`
+
+	// Name RFC 1123 label，小写，≤ 63 字符
+	Name Label `json:"name"`
+
+	// Ttl 一次性加入令牌有效期，Go duration，默认 24h
+	Ttl *string `json:"ttl,omitempty"`
+}
+
+// EdgeCreated defines model for EdgeCreated.
+type EdgeCreated struct {
+	// Connected edge 控制面租约是否在线
+	Connected bool `json:"connected"`
+
+	// ConnectedRelays 当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表
+	ConnectedRelays *[]string  `json:"connected_relays,omitempty"`
+	ConnectedSince  *time.Time `json:"connected_since,omitempty"`
+
+	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	Id Uuid `json:"id"`
+
+	// InternalUrl 供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）
+	InternalUrl string `json:"internal_url"`
+
+	// JoinToken 严格绑定到该 edge 站点的一次性加入令牌；只返回这一次，传给独立部署的 agentedge
+	JoinToken string `json:"join_token"`
+
+	// Name RFC 1123 label，小写，≤ 63 字符
+	Name Label `json:"name"`
+
+	// PublicKey ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符
+	PublicKey *PublicKey `json:"public_key,omitempty"`
+
+	// RelayRttMs 到各活跃 relay 隧道的实测 RTT（毫秒）
+	RelayRttMs     *map[string]int `json:"relay_rtt_ms,omitempty"`
+	Status         EdgeStatus      `json:"status"`
+	TokenExpiresAt time.Time       `json:"token_expires_at"`
+}
+
+// EdgeStatus defines model for EdgeStatus.
+type EdgeStatus string
+
+// EdgeToken defines model for EdgeToken.
+type EdgeToken struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// EdgeId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	EdgeId *Uuid `json:"edge_id,omitempty"`
+
+	// EdgeName RFC 1123 label，小写，≤ 63 字符
+	EdgeName  Label     `json:"edge_name"`
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	Id     Uuid            `json:"id"`
+	Status EdgeTokenStatus `json:"status"`
+}
+
+// EdgeTokenCreate defines model for EdgeTokenCreate.
+type EdgeTokenCreate struct {
+	// Ttl Go duration，默认 24h
+	Ttl *string `json:"ttl,omitempty"`
+}
+
+// EdgeTokenCreated defines model for EdgeTokenCreated.
+type EdgeTokenCreated struct {
+	CreatedAt time.Time `json:"created_at"`
+
+	// EdgeId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	EdgeId *Uuid `json:"edge_id,omitempty"`
+
+	// EdgeName RFC 1123 label，小写，≤ 63 字符
+	EdgeName  Label     `json:"edge_name"`
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// Id 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+	Id     Uuid            `json:"id"`
+	Status EdgeTokenStatus `json:"status"`
+
+	// Token 令牌明文，只返回这一次；写进 agentedge 配置的 control.join_token_env
+	Token string `json:"token"`
+}
+
+// EdgeTokenStatus defines model for EdgeTokenStatus.
+type EdgeTokenStatus string
+
+// EdgeUpdate defines model for EdgeUpdate.
+type EdgeUpdate struct {
+	// InternalUrl 更新对外 PQ mTLS 成员入口地址（`host:port`）
+	InternalUrl *string `json:"internal_url,omitempty"`
+}
+
 // Error defines model for Error.
 type Error struct {
 	Error struct {
@@ -2079,6 +2257,9 @@ type WorkspaceStatus string
 // CertificateId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
 type CertificateId = Uuid
 
+// EdgeId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
+type EdgeId = Uuid
+
 // GroupId 持久化实体的稳定 UUID；name、subject 和 path 参数不是实体主键。
 type GroupId = Uuid
 
@@ -2160,6 +2341,15 @@ type CreateInstanceDomainJSONRequestBody = InstanceDomainWrite
 
 // UpdateInstanceDomainJSONRequestBody defines body for UpdateInstanceDomain for application/json ContentType.
 type UpdateInstanceDomainJSONRequestBody = InstanceDomainWrite
+
+// RegisterEdgeJSONRequestBody defines body for RegisterEdge for application/json ContentType.
+type RegisterEdgeJSONRequestBody = EdgeCreate
+
+// UpdateEdgeJSONRequestBody defines body for UpdateEdge for application/json ContentType.
+type UpdateEdgeJSONRequestBody = EdgeUpdate
+
+// CreateEdgeTokenJSONRequestBody defines body for CreateEdgeToken for application/json ContentType.
+type CreateEdgeTokenJSONRequestBody = EdgeTokenCreate
 
 // CreateJobJSONRequestBody defines body for CreateJob for application/json ContentType.
 type CreateJobJSONRequestBody = AsyncJobCreate
@@ -2469,6 +2659,91 @@ type ClientInterface interface {
 	//
 	// Corresponds with PUT /domains/{domainId} (the `UpdateInstanceDomain` operationId).
 	UpdateInstanceDomain(ctx context.Context, domainId Uuid, body UpdateInstanceDomainJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListEdges 列出 edge 站点
+	//
+	// `connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。.
+	//
+	// Corresponds with GET /edges (the `ListEdges` operationId).
+	ListEdges(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RegisterEdgeWithBody 预注册独立 edge 站点
+	//
+	// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+	// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /edges (the `RegisterEdge` operationId).
+	RegisterEdgeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RegisterEdge 预注册独立 edge 站点
+	//
+	// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+	// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /edges (the `RegisterEdge` operationId).
+	RegisterEdge(ctx context.Context, body RegisterEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// ListEdgeTokens 列出未使用的 edge 注册令牌
+	//
+	// Corresponds with GET /edges/tokens (the `ListEdgeTokens` operationId).
+	ListEdgeTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RevokeEdgeToken 作废 edge 注册令牌
+	//
+	// Corresponds with DELETE /edges/tokens/{tokenId} (the `RevokeEdgeToken` operationId).
+	RevokeEdgeToken(ctx context.Context, tokenId Uuid, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// RemoveEdge 注销 edge 站点
+	//
+	// 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。.
+	//
+	// Corresponds with DELETE /edges/{edgeId} (the `RemoveEdge` operationId).
+	RemoveEdge(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetEdge 查看 edge 站点
+	//
+	// Corresponds with GET /edges/{edgeId} (the `GetEdge` operationId).
+	GetEdge(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateEdgeWithBody 更新 edge 站点配置
+	//
+	// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+	UpdateEdgeWithBody(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateEdge 更新 edge 站点配置
+	//
+	// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+	UpdateEdge(ctx context.Context, edgeId EdgeId, body UpdateEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateEdgeTokenWithBody 为指定 edge 站点重新签发一次性加入令牌
+	//
+	// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+	CreateEdgeTokenWithBody(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateEdgeToken 为指定 edge 站点重新签发一次性加入令牌
+	//
+	// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+	CreateEdgeToken(ctx context.Context, edgeId EdgeId, body CreateEdgeTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListJobs 查询异步任务列表
 	//
@@ -3275,6 +3550,201 @@ func (c *Client) UpdateInstanceDomainWithBody(ctx context.Context, domainId Uuid
 // Corresponds with PUT /domains/{domainId} (the `UpdateInstanceDomain` operationId).
 func (c *Client) UpdateInstanceDomain(ctx context.Context, domainId Uuid, body UpdateInstanceDomainJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUpdateInstanceDomainRequest(c.Server, domainId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListEdges 列出 edge 站点
+//
+// `connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。.
+//
+// Corresponds with GET /edges (the `ListEdges` operationId).
+func (c *Client) ListEdges(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListEdgesRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RegisterEdgeWithBody 预注册独立 edge 站点
+//
+// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /edges (the `RegisterEdge` operationId).
+func (c *Client) RegisterEdgeWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRegisterEdgeRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RegisterEdge 预注册独立 edge 站点
+//
+// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /edges (the `RegisterEdge` operationId).
+func (c *Client) RegisterEdge(ctx context.Context, body RegisterEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRegisterEdgeRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// ListEdgeTokens 列出未使用的 edge 注册令牌
+//
+// Corresponds with GET /edges/tokens (the `ListEdgeTokens` operationId).
+func (c *Client) ListEdgeTokens(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListEdgeTokensRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RevokeEdgeToken 作废 edge 注册令牌
+//
+// Corresponds with DELETE /edges/tokens/{tokenId} (the `RevokeEdgeToken` operationId).
+func (c *Client) RevokeEdgeToken(ctx context.Context, tokenId Uuid, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRevokeEdgeTokenRequest(c.Server, tokenId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// RemoveEdge 注销 edge 站点
+//
+// 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。.
+//
+// Corresponds with DELETE /edges/{edgeId} (the `RemoveEdge` operationId).
+func (c *Client) RemoveEdge(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewRemoveEdgeRequest(c.Server, edgeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetEdge 查看 edge 站点
+//
+// Corresponds with GET /edges/{edgeId} (the `GetEdge` operationId).
+func (c *Client) GetEdge(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetEdgeRequest(c.Server, edgeId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateEdgeWithBody 更新 edge 站点配置
+//
+// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+func (c *Client) UpdateEdgeWithBody(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateEdgeRequestWithBody(c.Server, edgeId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateEdge 更新 edge 站点配置
+//
+// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+func (c *Client) UpdateEdge(ctx context.Context, edgeId EdgeId, body UpdateEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateEdgeRequest(c.Server, edgeId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateEdgeTokenWithBody 为指定 edge 站点重新签发一次性加入令牌
+//
+// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+func (c *Client) CreateEdgeTokenWithBody(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEdgeTokenRequestWithBody(c.Server, edgeId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateEdgeToken 为指定 edge 站点重新签发一次性加入令牌
+//
+// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+func (c *Client) CreateEdgeToken(ctx context.Context, edgeId EdgeId, body CreateEdgeTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateEdgeTokenRequest(c.Server, edgeId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5007,6 +5477,296 @@ func NewUpdateInstanceDomainRequestWithBody(server string, domainId Uuid, conten
 	return req, nil
 }
 
+// NewListEdgesRequest constructs an http.Request for the ListEdges method
+func NewListEdgesRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRegisterEdgeRequest calls the generic RegisterEdge builder with application/json body
+func NewRegisterEdgeRequest(server string, body RegisterEdgeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewRegisterEdgeRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewRegisterEdgeRequestWithBody constructs an http.Request for the RegisterEdge method, with any body, and a specified content type
+func NewRegisterEdgeRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListEdgeTokensRequest constructs an http.Request for the ListEdgeTokens method
+func NewListEdgeTokensRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/tokens")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRevokeEdgeTokenRequest constructs an http.Request for the RevokeEdgeToken method
+func NewRevokeEdgeTokenRequest(server string, tokenId Uuid) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "tokenId", tokenId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/tokens/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewRemoveEdgeRequest constructs an http.Request for the RemoveEdge method
+func NewRemoveEdgeRequest(server string, edgeId EdgeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "edgeId", edgeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetEdgeRequest constructs an http.Request for the GetEdge method
+func NewGetEdgeRequest(server string, edgeId EdgeId) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "edgeId", edgeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateEdgeRequest calls the generic UpdateEdge builder with application/json body
+func NewUpdateEdgeRequest(server string, edgeId EdgeId, body UpdateEdgeJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateEdgeRequestWithBody(server, edgeId, "application/json", bodyReader)
+}
+
+// NewUpdateEdgeRequestWithBody constructs an http.Request for the UpdateEdge method, with any body, and a specified content type
+func NewUpdateEdgeRequestWithBody(server string, edgeId EdgeId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "edgeId", edgeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCreateEdgeTokenRequest calls the generic CreateEdgeToken builder with application/json body
+func NewCreateEdgeTokenRequest(server string, edgeId EdgeId, body CreateEdgeTokenJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateEdgeTokenRequestWithBody(server, edgeId, "application/json", bodyReader)
+}
+
+// NewCreateEdgeTokenRequestWithBody constructs an http.Request for the CreateEdgeToken method, with any body, and a specified content type
+func NewCreateEdgeTokenRequestWithBody(server string, edgeId EdgeId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "edgeId", edgeId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/edges/%s/tokens", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListJobsRequest constructs an http.Request for the ListJobs method
 func NewListJobsRequest(server string, params *ListJobsParams) (*http.Request, error) {
 	var err error
@@ -6476,6 +7236,101 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PUT /domains/{domainId} (the `UpdateInstanceDomain` operationId).
 	UpdateInstanceDomainWithResponse(ctx context.Context, domainId Uuid, body UpdateInstanceDomainJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateInstanceDomainResponse, error)
+
+	// ListEdgesWithResponse 列出 edge 站点
+	//
+	// `connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /edges (the `ListEdges` operationId).
+	ListEdgesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListEdgesResponse, error)
+
+	// RegisterEdgeWithBodyWithResponse 预注册独立 edge 站点
+	//
+	// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+	// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /edges (the `RegisterEdge` operationId).
+	RegisterEdgeWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RegisterEdgeResponse, error)
+
+	// RegisterEdgeWithResponse 预注册独立 edge 站点
+	//
+	// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+	// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /edges (the `RegisterEdge` operationId).
+	RegisterEdgeWithResponse(ctx context.Context, body RegisterEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*RegisterEdgeResponse, error)
+
+	// ListEdgeTokensWithResponse 列出未使用的 edge 注册令牌
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /edges/tokens (the `ListEdgeTokens` operationId).
+	ListEdgeTokensWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListEdgeTokensResponse, error)
+
+	// RevokeEdgeTokenWithResponse 作废 edge 注册令牌
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /edges/tokens/{tokenId} (the `RevokeEdgeToken` operationId).
+	RevokeEdgeTokenWithResponse(ctx context.Context, tokenId Uuid, reqEditors ...RequestEditorFn) (*RevokeEdgeTokenResponse, error)
+
+	// RemoveEdgeWithResponse 注销 edge 站点
+	//
+	// 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /edges/{edgeId} (the `RemoveEdge` operationId).
+	RemoveEdgeWithResponse(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*RemoveEdgeResponse, error)
+
+	// GetEdgeWithResponse 查看 edge 站点
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /edges/{edgeId} (the `GetEdge` operationId).
+	GetEdgeWithResponse(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*GetEdgeResponse, error)
+
+	// UpdateEdgeWithBodyWithResponse 更新 edge 站点配置
+	//
+	// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+	UpdateEdgeWithBodyWithResponse(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateEdgeResponse, error)
+
+	// UpdateEdgeWithResponse 更新 edge 站点配置
+	//
+	// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+	UpdateEdgeWithResponse(ctx context.Context, edgeId EdgeId, body UpdateEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateEdgeResponse, error)
+
+	// CreateEdgeTokenWithBodyWithResponse 为指定 edge 站点重新签发一次性加入令牌
+	//
+	// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+	CreateEdgeTokenWithBodyWithResponse(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEdgeTokenResponse, error)
+
+	// CreateEdgeTokenWithResponse 为指定 edge 站点重新签发一次性加入令牌
+	//
+	// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+	CreateEdgeTokenWithResponse(ctx context.Context, edgeId EdgeId, body CreateEdgeTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEdgeTokenResponse, error)
 
 	// ListJobsWithResponse 查询异步任务列表
 	//
@@ -7982,6 +8837,383 @@ func (r UpdateInstanceDomainResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r UpdateInstanceDomainResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListEdgesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]Edge
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListEdgesResponse) GetJSON200() *[]Edge {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r ListEdgesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListEdgesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListEdgesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListEdgesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RegisterEdgeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *EdgeCreated
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r RegisterEdgeResponse) GetJSON201() *EdgeCreated {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r RegisterEdgeResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r RegisterEdgeResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r RegisterEdgeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RegisterEdgeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RegisterEdgeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RegisterEdgeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type ListEdgeTokensResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *[]EdgeToken
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListEdgeTokensResponse) GetJSON200() *[]EdgeToken {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r ListEdgeTokensResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListEdgeTokensResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListEdgeTokensResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListEdgeTokensResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RevokeEdgeTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RevokeEdgeTokenResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r RevokeEdgeTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RevokeEdgeTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RevokeEdgeTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RevokeEdgeTokenResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type RemoveEdgeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r RemoveEdgeResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r RemoveEdgeResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r RemoveEdgeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r RemoveEdgeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r RemoveEdgeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r RemoveEdgeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetEdgeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Edge
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetEdgeResponse) GetJSON200() *Edge {
+	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetEdgeResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetEdgeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetEdgeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetEdgeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetEdgeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type UpdateEdgeResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *Edge
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateEdgeResponse) GetJSON200() *Edge {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r UpdateEdgeResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r UpdateEdgeResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateEdgeResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateEdgeResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateEdgeResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateEdgeResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateEdgeTokenResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *EdgeTokenCreated
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateEdgeTokenResponse) GetJSON201() *EdgeTokenCreated {
+	return r.JSON201
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CreateEdgeTokenResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateEdgeTokenResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateEdgeTokenResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateEdgeTokenResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateEdgeTokenResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -9943,6 +11175,167 @@ func (c *ClientWithResponses) UpdateInstanceDomainWithResponse(ctx context.Conte
 	return ParseUpdateInstanceDomainResponse(rsp)
 }
 
+// ListEdgesWithResponse 列出 edge 站点
+//
+// `connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /edges (the `ListEdges` operationId).
+func (c *ClientWithResponses) ListEdgesWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListEdgesResponse, error) {
+	rsp, err := c.ListEdges(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListEdgesResponse(rsp)
+}
+
+// RegisterEdgeWithBodyWithResponse 预注册独立 edge 站点
+//
+// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /edges (the `RegisterEdge` operationId).
+func (c *ClientWithResponses) RegisterEdgeWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*RegisterEdgeResponse, error) {
+	rsp, err := c.RegisterEdgeWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRegisterEdgeResponse(rsp)
+}
+
+// RegisterEdgeWithResponse 预注册独立 edge 站点
+//
+// 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+// 签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /edges (the `RegisterEdge` operationId).
+func (c *ClientWithResponses) RegisterEdgeWithResponse(ctx context.Context, body RegisterEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*RegisterEdgeResponse, error) {
+	rsp, err := c.RegisterEdge(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRegisterEdgeResponse(rsp)
+}
+
+// ListEdgeTokensWithResponse 列出未使用的 edge 注册令牌
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /edges/tokens (the `ListEdgeTokens` operationId).
+func (c *ClientWithResponses) ListEdgeTokensWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*ListEdgeTokensResponse, error) {
+	rsp, err := c.ListEdgeTokens(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListEdgeTokensResponse(rsp)
+}
+
+// RevokeEdgeTokenWithResponse 作废 edge 注册令牌
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /edges/tokens/{tokenId} (the `RevokeEdgeToken` operationId).
+func (c *ClientWithResponses) RevokeEdgeTokenWithResponse(ctx context.Context, tokenId Uuid, reqEditors ...RequestEditorFn) (*RevokeEdgeTokenResponse, error) {
+	rsp, err := c.RevokeEdgeToken(ctx, tokenId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRevokeEdgeTokenResponse(rsp)
+}
+
+// RemoveEdgeWithResponse 注销 edge 站点
+//
+// 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /edges/{edgeId} (the `RemoveEdge` operationId).
+func (c *ClientWithResponses) RemoveEdgeWithResponse(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*RemoveEdgeResponse, error) {
+	rsp, err := c.RemoveEdge(ctx, edgeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseRemoveEdgeResponse(rsp)
+}
+
+// GetEdgeWithResponse 查看 edge 站点
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /edges/{edgeId} (the `GetEdge` operationId).
+func (c *ClientWithResponses) GetEdgeWithResponse(ctx context.Context, edgeId EdgeId, reqEditors ...RequestEditorFn) (*GetEdgeResponse, error) {
+	rsp, err := c.GetEdge(ctx, edgeId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetEdgeResponse(rsp)
+}
+
+// UpdateEdgeWithBodyWithResponse 更新 edge 站点配置
+//
+// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+func (c *ClientWithResponses) UpdateEdgeWithBodyWithResponse(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateEdgeResponse, error) {
+	rsp, err := c.UpdateEdgeWithBody(ctx, edgeId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateEdgeResponse(rsp)
+}
+
+// UpdateEdgeWithResponse 更新 edge 站点配置
+//
+// 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /edges/{edgeId} (the `UpdateEdge` operationId).
+func (c *ClientWithResponses) UpdateEdgeWithResponse(ctx context.Context, edgeId EdgeId, body UpdateEdgeJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateEdgeResponse, error) {
+	rsp, err := c.UpdateEdge(ctx, edgeId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateEdgeResponse(rsp)
+}
+
+// CreateEdgeTokenWithBodyWithResponse 为指定 edge 站点重新签发一次性加入令牌
+//
+// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+func (c *ClientWithResponses) CreateEdgeTokenWithBodyWithResponse(ctx context.Context, edgeId EdgeId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateEdgeTokenResponse, error) {
+	rsp, err := c.CreateEdgeTokenWithBody(ctx, edgeId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEdgeTokenResponse(rsp)
+}
+
+// CreateEdgeTokenWithResponse 为指定 edge 站点重新签发一次性加入令牌
+//
+// 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /edges/{edgeId}/tokens (the `CreateEdgeToken` operationId).
+func (c *ClientWithResponses) CreateEdgeTokenWithResponse(ctx context.Context, edgeId EdgeId, body CreateEdgeTokenJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateEdgeTokenResponse, error) {
+	rsp, err := c.CreateEdgeToken(ctx, edgeId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateEdgeTokenResponse(rsp)
+}
+
 // ListJobsWithResponse 查询异步任务列表
 //
 // 列出 agentserver 多副本共享的 PostgreSQL 异步任务（证书签发/续期、DNS 记录变更、周期清理等），按创建时间倒序返回。.
@@ -11342,6 +12735,269 @@ func ParseUpdateInstanceDomainResponse(rsp *http.Response) (*UpdateInstanceDomai
 	return response, nil
 }
 
+// ParseListEdgesResponse parses an HTTP response from a ListEdgesWithResponse call
+func ParseListEdgesResponse(rsp *http.Response) (*ListEdgesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListEdgesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []Edge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRegisterEdgeResponse parses an HTTP response from a RegisterEdgeWithResponse call
+func ParseRegisterEdgeResponse(rsp *http.Response) (*RegisterEdgeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RegisterEdgeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest EdgeCreated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseListEdgeTokensResponse parses an HTTP response from a ListEdgeTokensWithResponse call
+func ParseListEdgeTokensResponse(rsp *http.Response) (*ListEdgeTokensResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListEdgeTokensResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest []EdgeToken
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRevokeEdgeTokenResponse parses an HTTP response from a RevokeEdgeTokenWithResponse call
+func ParseRevokeEdgeTokenResponse(rsp *http.Response) (*RevokeEdgeTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RevokeEdgeTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseRemoveEdgeResponse parses an HTTP response from a RemoveEdgeWithResponse call
+func ParseRemoveEdgeResponse(rsp *http.Response) (*RemoveEdgeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &RemoveEdgeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetEdgeResponse parses an HTTP response from a GetEdgeWithResponse call
+func ParseGetEdgeResponse(rsp *http.Response) (*GetEdgeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetEdgeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Edge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUpdateEdgeResponse parses an HTTP response from a UpdateEdgeWithResponse call
+func ParseUpdateEdgeResponse(rsp *http.Response) (*UpdateEdgeResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateEdgeResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest Edge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateEdgeTokenResponse parses an HTTP response from a CreateEdgeTokenWithResponse call
+func ParseCreateEdgeTokenResponse(rsp *http.Response) (*CreateEdgeTokenResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateEdgeTokenResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest EdgeTokenCreated
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseListJobsResponse parses an HTTP response from a ListJobsWithResponse call
 func ParseListJobsResponse(rsp *http.Response) (*ListJobsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -12492,6 +14148,30 @@ type ServerInterface interface {
 	// UpdateInstanceDomain 更新 instance 域名
 	// (PUT /domains/{domainId})
 	UpdateInstanceDomain(w http.ResponseWriter, r *http.Request, domainId Uuid)
+	// ListEdges 列出 edge 站点
+	// (GET /edges)
+	ListEdges(w http.ResponseWriter, r *http.Request)
+	// RegisterEdge 预注册独立 edge 站点
+	// (POST /edges)
+	RegisterEdge(w http.ResponseWriter, r *http.Request)
+	// ListEdgeTokens 列出未使用的 edge 注册令牌
+	// (GET /edges/tokens)
+	ListEdgeTokens(w http.ResponseWriter, r *http.Request)
+	// RevokeEdgeToken 作废 edge 注册令牌
+	// (DELETE /edges/tokens/{tokenId})
+	RevokeEdgeToken(w http.ResponseWriter, r *http.Request, tokenId Uuid)
+	// RemoveEdge 注销 edge 站点
+	// (DELETE /edges/{edgeId})
+	RemoveEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId)
+	// GetEdge 查看 edge 站点
+	// (GET /edges/{edgeId})
+	GetEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId)
+	// UpdateEdge 更新 edge 站点配置
+	// (PUT /edges/{edgeId})
+	UpdateEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId)
+	// CreateEdgeToken 为指定 edge 站点重新签发一次性加入令牌
+	// (POST /edges/{edgeId}/tokens)
+	CreateEdgeToken(w http.ResponseWriter, r *http.Request, edgeId EdgeId)
 	// ListJobs 查询异步任务列表
 	// (GET /jobs)
 	ListJobs(w http.ResponseWriter, r *http.Request, params ListJobsParams)
@@ -13272,6 +14952,178 @@ func (siw *ServerInterfaceWrapper) UpdateInstanceDomain(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateInstanceDomain(w, r, domainId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListEdges operation middleware
+func (siw *ServerInterfaceWrapper) ListEdges(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEdges(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RegisterEdge operation middleware
+func (siw *ServerInterfaceWrapper) RegisterEdge(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RegisterEdge(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListEdgeTokens operation middleware
+func (siw *ServerInterfaceWrapper) ListEdgeTokens(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListEdgeTokens(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RevokeEdgeToken operation middleware
+func (siw *ServerInterfaceWrapper) RevokeEdgeToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "tokenId" -------------
+	var tokenId Uuid
+
+	err = runtime.BindStyledParameterWithOptions("simple", "tokenId", r.PathValue("tokenId"), &tokenId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tokenId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RevokeEdgeToken(w, r, tokenId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// RemoveEdge operation middleware
+func (siw *ServerInterfaceWrapper) RemoveEdge(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "edgeId" -------------
+	var edgeId EdgeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "edgeId", r.PathValue("edgeId"), &edgeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "edgeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.RemoveEdge(w, r, edgeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetEdge operation middleware
+func (siw *ServerInterfaceWrapper) GetEdge(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "edgeId" -------------
+	var edgeId EdgeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "edgeId", r.PathValue("edgeId"), &edgeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "edgeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetEdge(w, r, edgeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// UpdateEdge operation middleware
+func (siw *ServerInterfaceWrapper) UpdateEdge(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "edgeId" -------------
+	var edgeId EdgeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "edgeId", r.PathValue("edgeId"), &edgeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "edgeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.UpdateEdge(w, r, edgeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CreateEdgeToken operation middleware
+func (siw *ServerInterfaceWrapper) CreateEdgeToken(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "edgeId" -------------
+	var edgeId EdgeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "edgeId", r.PathValue("edgeId"), &edgeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "uuid", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "edgeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateEdgeToken(w, r, edgeId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -14209,6 +16061,14 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays/{relayId}", wrapper.GetRelay)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/relays/{relayId}", wrapper.UpdateRelay)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/relays/{relayId}/certs", wrapper.ListRelayCerts)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/edges", wrapper.ListEdges)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/edges", wrapper.RegisterEdge)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/edges/tokens", wrapper.ListEdgeTokens)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/edges/tokens/{tokenId}", wrapper.RevokeEdgeToken)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/edges/{edgeId}/tokens", wrapper.CreateEdgeToken)
+	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/edges/{edgeId}", wrapper.RemoveEdge)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/edges/{edgeId}", wrapper.GetEdge)
+	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/edges/{edgeId}", wrapper.UpdateEdge)
 
 	return m
 }
@@ -15154,6 +17014,296 @@ func (response UpdateInstanceDomain400JSONResponse) VisitUpdateInstanceDomainRes
 type UpdateInstanceDomain404JSONResponse struct{ NotFoundJSONResponse }
 
 func (response UpdateInstanceDomain404JSONResponse) VisitUpdateInstanceDomainResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListEdgesRequestObject struct {
+}
+
+type ListEdgesResponseObject interface {
+	VisitListEdgesResponse(w http.ResponseWriter) error
+}
+
+type ListEdges200JSONResponse []Edge
+
+func (response ListEdges200JSONResponse) VisitListEdgesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegisterEdgeRequestObject struct {
+	Body *RegisterEdgeJSONRequestBody
+}
+
+type RegisterEdgeResponseObject interface {
+	VisitRegisterEdgeResponse(w http.ResponseWriter) error
+}
+
+type RegisterEdge201JSONResponse EdgeCreated
+
+func (response RegisterEdge201JSONResponse) VisitRegisterEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegisterEdge400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response RegisterEdge400JSONResponse) VisitRegisterEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RegisterEdge409JSONResponse Error
+
+func (response RegisterEdge409JSONResponse) VisitRegisterEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListEdgeTokensRequestObject struct {
+}
+
+type ListEdgeTokensResponseObject interface {
+	VisitListEdgeTokensResponse(w http.ResponseWriter) error
+}
+
+type ListEdgeTokens200JSONResponse []EdgeToken
+
+func (response ListEdgeTokens200JSONResponse) VisitListEdgeTokensResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RevokeEdgeTokenRequestObject struct {
+	TokenId Uuid `json:"tokenId"`
+}
+
+type RevokeEdgeTokenResponseObject interface {
+	VisitRevokeEdgeTokenResponse(w http.ResponseWriter) error
+}
+
+type RevokeEdgeToken204Response struct {
+}
+
+func (response RevokeEdgeToken204Response) VisitRevokeEdgeTokenResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RevokeEdgeToken404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RevokeEdgeToken404JSONResponse) VisitRevokeEdgeTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveEdgeRequestObject struct {
+	EdgeId EdgeId `json:"edgeId"`
+}
+
+type RemoveEdgeResponseObject interface {
+	VisitRemoveEdgeResponse(w http.ResponseWriter) error
+}
+
+type RemoveEdge204Response struct {
+}
+
+func (response RemoveEdge204Response) VisitRemoveEdgeResponse(w http.ResponseWriter) error {
+	w.WriteHeader(204)
+	return nil
+}
+
+type RemoveEdge404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response RemoveEdge404JSONResponse) VisitRemoveEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type RemoveEdge409JSONResponse Error
+
+func (response RemoveEdge409JSONResponse) VisitRemoveEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEdgeRequestObject struct {
+	EdgeId EdgeId `json:"edgeId"`
+}
+
+type GetEdgeResponseObject interface {
+	VisitGetEdgeResponse(w http.ResponseWriter) error
+}
+
+type GetEdge200JSONResponse Edge
+
+func (response GetEdge200JSONResponse) VisitGetEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetEdge404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetEdge404JSONResponse) VisitGetEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateEdgeRequestObject struct {
+	EdgeId EdgeId `json:"edgeId"`
+	Body   *UpdateEdgeJSONRequestBody
+}
+
+type UpdateEdgeResponseObject interface {
+	VisitUpdateEdgeResponse(w http.ResponseWriter) error
+}
+
+type UpdateEdge200JSONResponse Edge
+
+func (response UpdateEdge200JSONResponse) VisitUpdateEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateEdge400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response UpdateEdge400JSONResponse) VisitUpdateEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type UpdateEdge404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response UpdateEdge404JSONResponse) VisitUpdateEdgeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateEdgeTokenRequestObject struct {
+	EdgeId EdgeId `json:"edgeId"`
+	Body   *CreateEdgeTokenJSONRequestBody
+}
+
+type CreateEdgeTokenResponseObject interface {
+	VisitCreateEdgeTokenResponse(w http.ResponseWriter) error
+}
+
+type CreateEdgeToken201JSONResponse EdgeTokenCreated
+
+func (response CreateEdgeToken201JSONResponse) VisitCreateEdgeTokenResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CreateEdgeToken404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CreateEdgeToken404JSONResponse) VisitCreateEdgeTokenResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(response); err != nil {
@@ -16475,6 +18625,30 @@ type StrictServerInterface interface {
 	// UpdateInstanceDomain 更新 instance 域名
 	// (PUT /domains/{domainId})
 	UpdateInstanceDomain(ctx context.Context, request UpdateInstanceDomainRequestObject) (UpdateInstanceDomainResponseObject, error)
+	// ListEdges 列出 edge 站点
+	// (GET /edges)
+	ListEdges(ctx context.Context, request ListEdgesRequestObject) (ListEdgesResponseObject, error)
+	// RegisterEdge 预注册独立 edge 站点
+	// (POST /edges)
+	RegisterEdge(ctx context.Context, request RegisterEdgeRequestObject) (RegisterEdgeResponseObject, error)
+	// ListEdgeTokens 列出未使用的 edge 注册令牌
+	// (GET /edges/tokens)
+	ListEdgeTokens(ctx context.Context, request ListEdgeTokensRequestObject) (ListEdgeTokensResponseObject, error)
+	// RevokeEdgeToken 作废 edge 注册令牌
+	// (DELETE /edges/tokens/{tokenId})
+	RevokeEdgeToken(ctx context.Context, request RevokeEdgeTokenRequestObject) (RevokeEdgeTokenResponseObject, error)
+	// RemoveEdge 注销 edge 站点
+	// (DELETE /edges/{edgeId})
+	RemoveEdge(ctx context.Context, request RemoveEdgeRequestObject) (RemoveEdgeResponseObject, error)
+	// GetEdge 查看 edge 站点
+	// (GET /edges/{edgeId})
+	GetEdge(ctx context.Context, request GetEdgeRequestObject) (GetEdgeResponseObject, error)
+	// UpdateEdge 更新 edge 站点配置
+	// (PUT /edges/{edgeId})
+	UpdateEdge(ctx context.Context, request UpdateEdgeRequestObject) (UpdateEdgeResponseObject, error)
+	// CreateEdgeToken 为指定 edge 站点重新签发一次性加入令牌
+	// (POST /edges/{edgeId}/tokens)
+	CreateEdgeToken(ctx context.Context, request CreateEdgeTokenRequestObject) (CreateEdgeTokenResponseObject, error)
 	// ListJobs 查询异步任务列表
 	// (GET /jobs)
 	ListJobs(ctx context.Context, request ListJobsRequestObject) (ListJobsResponseObject, error)
@@ -17269,6 +19443,232 @@ func (sh *strictHandler) UpdateInstanceDomain(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateInstanceDomainResponseObject); ok {
 		if err := validResponse.VisitUpdateInstanceDomainResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListEdges operation middleware
+func (sh *strictHandler) ListEdges(w http.ResponseWriter, r *http.Request) {
+	var request ListEdgesRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListEdges(ctx, request.(ListEdgesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListEdges")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListEdgesResponseObject); ok {
+		if err := validResponse.VisitListEdgesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RegisterEdge operation middleware
+func (sh *strictHandler) RegisterEdge(w http.ResponseWriter, r *http.Request) {
+	var request RegisterEdgeRequestObject
+
+	var body RegisterEdgeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RegisterEdge(ctx, request.(RegisterEdgeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RegisterEdge")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RegisterEdgeResponseObject); ok {
+		if err := validResponse.VisitRegisterEdgeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListEdgeTokens operation middleware
+func (sh *strictHandler) ListEdgeTokens(w http.ResponseWriter, r *http.Request) {
+	var request ListEdgeTokensRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ListEdgeTokens(ctx, request.(ListEdgeTokensRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListEdgeTokens")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListEdgeTokensResponseObject); ok {
+		if err := validResponse.VisitListEdgeTokensResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RevokeEdgeToken operation middleware
+func (sh *strictHandler) RevokeEdgeToken(w http.ResponseWriter, r *http.Request, tokenId Uuid) {
+	var request RevokeEdgeTokenRequestObject
+
+	request.TokenId = tokenId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RevokeEdgeToken(ctx, request.(RevokeEdgeTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RevokeEdgeToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RevokeEdgeTokenResponseObject); ok {
+		if err := validResponse.VisitRevokeEdgeTokenResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// RemoveEdge operation middleware
+func (sh *strictHandler) RemoveEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId) {
+	var request RemoveEdgeRequestObject
+
+	request.EdgeId = edgeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.RemoveEdge(ctx, request.(RemoveEdgeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "RemoveEdge")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(RemoveEdgeResponseObject); ok {
+		if err := validResponse.VisitRemoveEdgeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetEdge operation middleware
+func (sh *strictHandler) GetEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId) {
+	var request GetEdgeRequestObject
+
+	request.EdgeId = edgeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetEdge(ctx, request.(GetEdgeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetEdge")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetEdgeResponseObject); ok {
+		if err := validResponse.VisitGetEdgeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// UpdateEdge operation middleware
+func (sh *strictHandler) UpdateEdge(w http.ResponseWriter, r *http.Request, edgeId EdgeId) {
+	var request UpdateEdgeRequestObject
+
+	request.EdgeId = edgeId
+
+	var body UpdateEdgeJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.UpdateEdge(ctx, request.(UpdateEdgeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "UpdateEdge")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(UpdateEdgeResponseObject); ok {
+		if err := validResponse.VisitUpdateEdgeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CreateEdgeToken operation middleware
+func (sh *strictHandler) CreateEdgeToken(w http.ResponseWriter, r *http.Request, edgeId EdgeId) {
+	var request CreateEdgeTokenRequestObject
+
+	request.EdgeId = edgeId
+
+	var body CreateEdgeTokenJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		if !errors.Is(err, io.EOF) {
+			sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+			return
+		}
+	} else {
+		request.Body = &body
+	}
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CreateEdgeToken(ctx, request.(CreateEdgeTokenRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CreateEdgeToken")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CreateEdgeTokenResponseObject); ok {
+		if err := validResponse.VisitCreateEdgeTokenResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -18136,285 +20536,302 @@ func (sh *strictHandler) RemoveWorkspaceMember(w http.ResponseWriter, r *http.Re
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

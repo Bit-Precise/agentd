@@ -192,6 +192,14 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 	})
 	s.Client.OnWatchEvent = s.handleWatchEvent
 	s.Client.PeerStatus = s.PeerStatus
+	s.Client.OnEnrolled = func(resp *pb.EnrollResponse) {
+		if resp == nil {
+			return
+		}
+		if resp.EdgeName != "" || resp.EdgeInternalUrl != "" {
+			s.log.Info("edge bound to control plane site", "edge", resp.EdgeName, "internal_url", resp.EdgeInternalUrl)
+		}
+	}
 
 	s.httpS = &http.Server{
 		Handler:           s,
@@ -485,6 +493,8 @@ func (s *Server) handleMemberConn(raw net.Conn, cfg *tls.Config) {
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	var peer pb.HttpPeer
 	if err := wire.ReadMsg(conn, &peer, 16384); err != nil {
+		// Lightweight RTT probes from relays close immediately after PQ mTLS
+		// handshake without writing an HttpPeer header; close quietly.
 		conn.Close()
 		return
 	}

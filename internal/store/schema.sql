@@ -12,9 +12,18 @@ CREATE TABLE IF NOT EXISTS relays (
     created_at timestamptz NOT NULL DEFAULT now(), last_seen timestamptz
 );
 CREATE TABLE IF NOT EXISTS edges (
-    name text PRIMARY KEY, public_key bytea NOT NULL UNIQUE, internal_url text NOT NULL DEFAULT '',
+    name text PRIMARY KEY, public_key bytea UNIQUE, internal_url text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'registering' CHECK (status IN ('registering', 'active', 'draining', 'disabled', 'failed', 'deleted')),
     created_at timestamptz NOT NULL DEFAULT now(), last_seen timestamptz
 );
+ALTER TABLE edges ALTER COLUMN public_key DROP NOT NULL;
+ALTER TABLE edges ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
+CREATE TABLE IF NOT EXISTS edge_tokens (
+    id text PRIMARY KEY, edge_name text NOT NULL REFERENCES edges(name) ON DELETE CASCADE,
+    token_hash bytea NOT NULL UNIQUE, expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(), used_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS edge_tokens_edge_idx ON edge_tokens (edge_name);
 CREATE TABLE IF NOT EXISTS component_leases (
     kind text NOT NULL CHECK (kind IN ('relay', 'edge')),
     name text NOT NULL,

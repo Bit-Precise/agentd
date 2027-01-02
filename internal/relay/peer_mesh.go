@@ -53,9 +53,11 @@ func (h *Hub) StartPeerMesh(ctx context.Context) {
 			return
 		case <-h.meshWake:
 			h.reconcilePeers(ctx, false)
+			h.probeEdges(ctx, false)
 		case <-t.C:
 			h.measurePeerRTTs()
 			h.reconcilePeers(ctx, true)
+			h.probeEdges(ctx, true)
 		}
 	}
 }

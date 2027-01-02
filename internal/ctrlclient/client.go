@@ -300,6 +300,8 @@ func (c *Client) enroll(ctx context.Context) error {
 	oldConn := c.conn
 	if resp.RelayName != "" {
 		c.cfg.Name = resp.RelayName
+	} else if resp.EdgeName != "" {
+		c.cfg.Name = resp.EdgeName
 	}
 	c.caPEM = caPEM
 	c.workloadCert = workloadCert

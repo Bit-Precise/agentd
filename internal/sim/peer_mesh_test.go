@@ -945,3 +945,365 @@ tls: { mode: control }
 		t.Fatalf("member multi-hop HTTP failed: %v %v %q", err, resp, body)
 	}
 }
+
+// TestStandaloneEdgeBoundEnrollmentAndDynamicFailover verifies:
+//   - Admin API /api/v1/admin/edges pre-registration + bound join_token enrollment
+//   - Multiple stateless edge replicas sharing one logical site key (1 edges row)
+//   - Zero colocation assumption: a standalone relay discovers multiple edges via
+//     RosterUpdate, dynamically probes RTTs, picks the lowest-RTT reachable edge,
+//     and automatically fails over to another edge when the primary edge stops.
+func TestStandaloneEdgeBoundEnrollmentAndDynamicFailover(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test skipped in -short mode")
+	}
+
+	origCheck := relay.PeerCheckInterval
+	origEdgeCheck := edge.RelayCheckInterval
+	origProbe := relay.EdgeProbeTimeout
+	origStale := relay.EdgeProbeStaleWindow
+	relay.PeerCheckInterval = 250 * time.Millisecond
+	edge.RelayCheckInterval = 250 * time.Millisecond
+	relay.EdgeProbeTimeout = 2 * time.Second
+	relay.EdgeProbeStaleWindow = 300 * time.Millisecond
+	t.Cleanup(func() {
+		relay.PeerCheckInterval = origCheck
+		edge.RelayCheckInterval = origEdgeCheck
+		relay.EdgeProbeTimeout = origProbe
+		relay.EdgeProbeStaleWindow = origStale
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const (
+		srvDomain  = "agentsrv.test"
+		adminToken = "sim-edge-standalone-admin"
+		relayHost  = "relay-solo.agentsrv.test"
+		edgeAHost  = "edge-a.agentsrv.test"
+		edgeBHost  = "edge-b.agentsrv.test"
+	)
+
+	t.Setenv("AGENTSERVER_ADMIN_TOKEN", adminToken)
+	dbURL := pgtest.NewDB(t)
+	st, err := store.Open(ctx, dbURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	srvCfg, err := control.ParseServerConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentserverConfiguration
+domain: ` + srvDomain + `
+listen: 127.0.0.1:0
+admin_listen: 127.0.0.1:0
+dns_providers: { dev: { provider: selfsigned, zones: [` + srvDomain + `] } }
+tls: { mode: selfsigned }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := control.NewServer(ctx, srvCfg, control.ServerOptions{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvDone := make(chan struct{})
+	go func() { srv.Run(ctx); close(srvDone) }()
+	t.Cleanup(func() { cancel(); <-srvDone })
+	roots := pki.Pool(srv.TLS.CAPEM)
+
+	ctrlDial := func(ctx context.Context, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.GRPCAddr().String())
+	}
+
+	adminURL := "http://" + srv.AdminAddr().String()
+	adminCl, _ := adminapi.NewClientWithResponses(adminURL+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+
+	// Pre-register 1 standalone relay and 2 standalone logical edge sites.
+	regRelay, err := adminCl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-solo", Domain: relayHost})
+	if err != nil || regRelay.JSON201 == nil {
+		t.Fatalf("register relay-solo: %v %s", err, regRelay.Body)
+	}
+	edgeAURL := edgeAHost + ":443"
+	edgeBURL := edgeBHost + ":443"
+	regEdgeA, err := adminCl.RegisterEdgeWithResponse(ctx, adminapi.EdgeCreate{Name: "edge-a", InternalUrl: &edgeAURL})
+	if err != nil || regEdgeA.JSON201 == nil {
+		t.Fatalf("register edge-a: %v %s", err, regEdgeA.Body)
+	}
+	regEdgeB, err := adminCl.RegisterEdgeWithResponse(ctx, adminapi.EdgeCreate{Name: "edge-b", InternalUrl: &edgeBURL})
+	if err != nil || regEdgeB.JSON201 == nil {
+		t.Fatalf("register edge-b: %v %s", err, regEdgeB.Body)
+	}
+
+	t.Setenv("SIM_ES_RELAY_TOK", regRelay.JSON201.JoinToken)
+	t.Setenv("SIM_ES_EDGE_A_TOK", regEdgeA.JSON201.JoinToken)
+	t.Setenv("SIM_ES_EDGE_B_TOK", regEdgeB.JSON201.JoinToken)
+
+	var (
+		rSolo     *relay.Server
+		edA1      *edge.Server
+		edA2      *edge.Server
+		edB       *edge.Server
+		edACtx    context.Context
+		edACancel context.CancelFunc
+	)
+	edACtx, edACancel = context.WithCancel(ctx)
+
+	// Simulate edge-a being faster (5ms) than edge-b (60ms) from relay-solo.
+	netDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		var d net.Dialer
+		switch host {
+		case relayHost:
+			return d.DialContext(ctx, network, rSolo.Addr().String())
+		case edgeAHost:
+			time.Sleep(5 * time.Millisecond)
+			return d.DialContext(ctx, network, edA1.MemberAddr().String())
+		case edgeBHost:
+			time.Sleep(60 * time.Millisecond)
+			return d.DialContext(ctx, network, edB.MemberAddr().String())
+		default:
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+
+	edgeAKey, _ := identity.GenerateKey()
+	edgeBKey, _ := identity.GenerateKey()
+	edgeACfg, err := edge.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentedgeConfiguration
+listen_https: 127.0.0.1:0
+listen_member_internal: 127.0.0.1:0
+listen_ops: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_ES_EDGE_A_TOK }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edA1, err = edge.NewServer(edgeACfg, edge.Options{
+		Key:           edgeAKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		RelayDialOpts: transport.Options{RootCAs: roots, NetDial: netDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edA1Done := make(chan struct{})
+	go func() { edA1.Run(edACtx); close(edA1Done) }()
+	t.Cleanup(func() { edACancel(); <-edA1Done })
+
+	edgeBCfg, err := edge.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentedgeConfiguration
+listen_https: 127.0.0.1:0
+listen_member_internal: 127.0.0.1:0
+listen_ops: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_ES_EDGE_B_TOK }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edB, err = edge.NewServer(edgeBCfg, edge.Options{
+		Key:           edgeBKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		RelayDialOpts: transport.Options{RootCAs: roots, NetDial: netDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edBDone := make(chan struct{})
+	go func() { edB.Run(ctx); close(edBDone) }()
+	t.Cleanup(func() { cancel(); <-edBDone })
+
+	rCfg, _ := relay.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentrelayConfiguration
+listen: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_ES_RELAY_TOK }
+tls: { mode: control }
+`))
+	rKey, _ := identity.GenerateKey()
+	rSolo, err = relay.NewServer(rCfg, relay.Options{
+		Key:           rKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		PeerDialOpts:  transport.Options{RootCAs: roots, NetDial: netDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rDone := make(chan struct{})
+	go func() { rSolo.Run(ctx); close(rDone) }()
+	t.Cleanup(func() { cancel(); <-rDone })
+
+	wait := func(what string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(15 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+
+	wait("edge-a, edge-b, and relay-solo enrolled", func() bool {
+		return edA1.Client.Connected() && edB.Client.Connected() && rSolo.IsReady()
+	})
+	if edA1.Client.Name() != "edge-a" || edB.Client.Name() != "edge-b" {
+		t.Fatalf("expected authoritative edge names edge-a/edge-b, got %q / %q", edA1.Client.Name(), edB.Client.Name())
+	}
+
+	// Second horizontal replica of edge-a joins with the SAME persisted key
+	// even though the one-time join_token was already consumed by edA1.
+	t.Setenv("SIM_ES_EDGE_A2_EMPTY", "")
+	edgeA2Cfg, _ := edge.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentedgeConfiguration
+listen_https: 127.0.0.1:0
+listen_member_internal: 127.0.0.1:0
+listen_ops: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_ES_EDGE_A2_EMPTY }
+`))
+	edA2, err = edge.NewServer(edgeA2Cfg, edge.Options{
+		Key:           edgeAKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		RelayDialOpts: transport.Options{RootCAs: roots, NetDial: netDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edA2Done := make(chan struct{})
+	go func() { edA2.Run(edACtx); close(edA2Done) }()
+	t.Cleanup(func() { edACancel(); <-edA2Done })
+	wait("second edge-a replica enrolled via bound key", func() bool {
+		return edA2.Client.Connected() && edA2.Client.Name() == "edge-a"
+	})
+
+	// Admin API must show exactly 2 logical edge sites (no duplicate pod rows).
+	listed, err := adminCl.ListEdgesWithResponse(ctx)
+	if err != nil || listed.JSON200 == nil {
+		t.Fatalf("list edges: %v %s", err, listed.Body)
+	}
+	if len(*listed.JSON200) != 2 {
+		t.Fatalf("expected 2 logical edge sites, got %d", len(*listed.JSON200))
+	}
+
+	// Wait for relay-solo to probe both edges and converge on faster edge-a.
+	wait("relay-solo probes both edges", func() bool {
+		rtts := rSolo.Hub.EdgeRTTs()
+		return rtts["edge-a"] > 0 && rtts["edge-b"] > 0 && rtts["edge-a"] < rtts["edge-b"]
+	})
+	wait("both edges connected to relay-solo", func() bool {
+		return len(edA1.ConnectedRelays()) == 1 && len(edB.ConnectedRelays()) == 1
+	})
+
+	// Create workspace + HTTP backend service + member node on relay-solo.
+	wsResp, err := adminCl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "edgetest"})
+	if err != nil || wsResp.JSON201 == nil {
+		t.Fatalf("create workspace: %v %s", err, wsResp.Body)
+	}
+	base := wsResp.JSON201.BaseDomain
+	if _, err := adminCl.UpsertWorkspaceMemberWithResponse(ctx, "edgetest", adminapi.WorkspaceMemberWrite{Subject: "oidc|alice", Role: adminapi.Owner}); err != nil {
+		t.Fatal(err)
+	}
+	userCl, _ := userapi.NewClientWithResponses(adminURL+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer oidc|alice")
+		return nil
+	}))
+
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "standalone-edge-ok peer=%s", r.Header.Get("X-Agentd-Peer"))
+	}))
+	defer app.Close()
+	appPort := app.Listener.Addr().(*net.TCPAddr).Port
+
+	joinNode := func(name, rolesYAML string) *node {
+		t.Helper()
+		tk, err := userCl.CreateMyTokenWithResponse(ctx, "edgetest", userapi.CreateMyTokenJSONRequestBody{Name: &name})
+		if err != nil || tk.JSON201 == nil {
+			t.Fatalf("token %s: %v %s", name, err, tk.Body)
+		}
+		dir := filepath.Join(t.TempDir(), name)
+		jctx, jcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer jcancel()
+		if _, err := agent.Join(jctx, dir, adminURL, tk.JSON201.JoinToken, agent.JoinOptions{
+			Relay: "https://" + relayHost,
+			Dial:  transport.Options{RootCAs: roots, NetDial: netDial},
+		}); err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+		head := string(b)[:strings.Index(string(b), "roles:")]
+		cfgText := head + "roles:\n" + rolesYAML + "\nlog:\n  path: \"\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfgText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a, err := agent.New(dir, agent.Options{RootCAs: roots, NetDial: netDial, NoLocalAPI: true})
+		if err != nil {
+			t.Fatalf("new agent %s: %v", name, err)
+		}
+		ad := make(chan struct{})
+		go func() { a.Run(ctx); close(ad) }()
+		t.Cleanup(func() { a.Stop(); <-ad })
+		n := &node{name: name, dir: dir, a: a, key: a.PublicKey()}
+		wait(name+" online", func() bool {
+			ok, rn := srv.Coordinator.NodeOnline(n.key)
+			return ok && rn == "relay-solo"
+		})
+		return n
+	}
+
+	socksPort := freePort(t)
+	laptop := joinNode("laptop", fmt.Sprintf(`
+  ingress:
+    enabled: true
+    socks5: { enabled: true, port: %d }
+    fallback: reject
+`, socksPort))
+	_ = joinNode("homepc", fmt.Sprintf(`
+  service:
+    enabled: true
+    servers:
+      - { name: web, proto: http, target: { host: 127.0.0.1, port: %d } }
+    policies:
+      - { public_key: %q, action: allow, service: web }
+`, appPort, key(laptop)))
+
+	wait("web service ready", func() bool {
+		for _, sv := range laptop.a.Routes().Services {
+			if sv.FQDN == "web."+base && sv.State == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	proxy := fmt.Sprintf("127.0.0.1:%d", socksPort)
+	fetch := func(stage string) {
+		t.Helper()
+		c := socksDial(t, proxy, "web."+base, 443)
+		defer c.Close()
+		resp, body, err := httpsGet(c, &tls.Config{RootCAs: roots}, "web."+base, "/")
+		if err != nil || resp.StatusCode != 200 || !strings.Contains(body, "standalone-edge-ok") || !strings.Contains(body, "peer=laptop") {
+			t.Fatalf("%s member HTTP failed: %v %v %q", stage, err, resp, body)
+		}
+	}
+
+	fetch("before-failover")
+
+	// Shut down edge-a completely; relay-solo must automatically fail over to edge-b.
+	edACancel()
+	<-edA1Done
+	<-edA2Done
+
+	fetch("after-failover-to-edge-b")
+}

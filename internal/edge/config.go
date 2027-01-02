@@ -54,6 +54,7 @@ type ControlConfig struct {
 	CAFile            string `yaml:"ca_file"`
 	CAFetchURL        string `yaml:"ca_fetch_url"`
 	BootstrapTokenEnv string `yaml:"bootstrap_token_env"` // default AGENTEDGE_BOOTSTRAP_TOKEN
+	JoinTokenEnv      string `yaml:"join_token_env"`      // alias for bootstrap_token_env (preferred for bound tokens)
 }
 
 // CacheConfig bounds the edge lookup cache.
@@ -85,7 +86,10 @@ func ParseConfig(b []byte) (*Config, error) {
 
 // SetDefaults fills unset fields.
 func (c *Config) SetDefaults() {
-	if c.Name == "" {
+	// Only default Name to pod hostname when using the legacy shared bootstrap
+	// flow (no join_token_env). When enrolling with a bound join_token_env, an
+	// empty Name lets agentserver return the authoritative edge_name on Enroll.
+	if c.Name == "" && c.Control.JoinTokenEnv == "" {
 		if h, err := os.Hostname(); err == nil {
 			c.Name = identity.SanitizeLabel(strings.Split(h, ".")[0])
 		}
@@ -106,7 +110,11 @@ func (c *Config) SetDefaults() {
 		c.Control.AuthMode = "mtls"
 	}
 	if c.Control.BootstrapTokenEnv == "" {
-		c.Control.BootstrapTokenEnv = "AGENTEDGE_BOOTSTRAP_TOKEN"
+		if c.Control.JoinTokenEnv != "" {
+			c.Control.BootstrapTokenEnv = c.Control.JoinTokenEnv
+		} else {
+			c.Control.BootstrapTokenEnv = "AGENTEDGE_BOOTSTRAP_TOKEN"
+		}
 	}
 	if c.Cache.TTL == 0 {
 		c.Cache.TTL = 60 * time.Second
@@ -121,7 +129,7 @@ func (c *Config) Validate() error {
 	if c.APIVersion != "agentd/v1" || c.Kind != "AgentedgeConfiguration" {
 		return fmt.Errorf("expected apiVersion agentd/v1 and kind AgentedgeConfiguration, got %q %q", c.APIVersion, c.Kind)
 	}
-	if !identity.ValidLabel(c.Name) {
+	if c.Name != "" && !identity.ValidLabel(c.Name) {
 		return fmt.Errorf("invalid edge name %q", c.Name)
 	}
 	if strings.TrimSpace(c.Control.GRPCAddr) == "" {

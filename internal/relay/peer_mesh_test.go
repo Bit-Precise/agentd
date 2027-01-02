@@ -1,10 +1,50 @@
 package relay
 
 import (
+	"errors"
 	"testing"
 
 	"agentd/internal/session"
+	"agentd/internal/wire/pb"
 )
+
+func TestOrderedEdgesDynamicRTTAndFailover(t *testing.T) {
+	h := &Hub{
+		edgeList: []*pb.EdgePeerInfo{
+			{Name: "edge-offline", InternalUrl: "edge-off.test:443", Online: false},
+			{Name: "edge-slow", InternalUrl: "edge-slow.test:443", Online: true},
+			{Name: "edge-unprobed", InternalUrl: "edge-new.test:443", Online: true},
+			{Name: "edge-fast", InternalUrl: "edge-fast.test:443", Online: true},
+			{Name: "edge-dead", InternalUrl: "edge-dead.test:443", Online: true},
+			{Name: "edge-nourl", InternalUrl: "", Online: true},
+		},
+		edgeHealth: map[string]edgeProbeState{},
+	}
+
+	h.recordEdgeDialSuccess("edge-slow", "edge-slow.test:443", 85)
+	h.recordEdgeDialSuccess("edge-fast", "edge-fast.test:443", 12)
+	h.recordEdgeDialFailure("edge-dead", "edge-dead.test:443", errors.New("connection refused"))
+
+	ordered := h.orderedEdges()
+	want := []string{"edge-fast", "edge-slow", "edge-unprobed", "edge-dead", "edge-offline"}
+	if len(ordered) != len(want) {
+		t.Fatalf("got %d edges, want %d", len(ordered), len(want))
+	}
+	for i, w := range want {
+		if ordered[i].Name != w {
+			t.Fatalf("ordered[%d] = %q, want %q", i, ordered[i].Name, w)
+		}
+	}
+	if got := h.pickEdge(); got == nil || got.Name != "edge-fast" {
+		t.Fatalf("pickEdge() = %v, want edge-fast", got)
+	}
+
+	// If edge-fast fails on dial, edge-slow becomes the top candidate automatically.
+	h.recordEdgeDialFailure("edge-fast", "edge-fast.test:443", errors.New("timeout"))
+	if got := h.pickEdge(); got == nil || got.Name != "edge-slow" {
+		t.Fatalf("after failover pickEdge() = %v, want edge-slow", got)
+	}
+}
 
 func TestShouldReplacePeerSessionGlareTieBreaker(t *testing.T) {
 	muxA := &session.Mux{}

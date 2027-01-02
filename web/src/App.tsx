@@ -95,6 +95,8 @@ const RESOURCE_ICONS: Record<string, ComponentType<{ className?: string }>> = {
   workspaces: FolderKanban,
   relays: Radio,
   "relays-tokens": Ticket,
+  edges: Server,
+  "edges-tokens": Ticket,
   jobs: ListTodo,
   "audit-events": ScrollText,
   members: Users,

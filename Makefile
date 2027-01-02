@@ -53,6 +53,8 @@ helm-lint: ## lint and render the charts
 	helm template test deploy/helm/agentd | $(GO) run ./tools/checkconfig
 	helm lint deploy/helm/agentrelay
 	helm template test-relay deploy/helm/agentrelay | $(GO) run ./tools/checkconfig
+	helm lint deploy/helm/agentedge
+	helm template test-edge deploy/helm/agentedge | $(GO) run ./tools/checkconfig
 
 dev-db: ## run a local PostgreSQL on :55432 (data in .dev/pg)
 	$(GO) run ./tools/devpg -port 55432 -data .dev/pg

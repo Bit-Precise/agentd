@@ -373,6 +373,37 @@ func (c *Coordinator) RelayPeerRTTs(name string) map[string]int {
 	return out
 }
 
+// EdgeConnectedRelays returns the list of relay names currently connected via
+// SESSION_EDGE to edgeName according to PostgreSQL component_leases.
+func (c *Coordinator) EdgeConnectedRelays(name string) []string {
+	el, err := c.st.ActiveComponentLeases(context.Background(), "edge")
+	if err != nil {
+		return nil
+	}
+	l, ok := el[name]
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), l.PeerState.Connected...)
+}
+
+// EdgeRelayRTTs returns the measured SESSION_EDGE tunnel RTTs (ms) for edgeName.
+func (c *Coordinator) EdgeRelayRTTs(name string) map[string]int {
+	el, err := c.st.ActiveComponentLeases(context.Background(), "edge")
+	if err != nil {
+		return nil
+	}
+	l, ok := el[name]
+	if !ok || len(l.PeerState.RTTMs) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(l.PeerState.RTTMs))
+	for k, v := range l.PeerState.RTTMs {
+		out[k] = int(v)
+	}
+	return out
+}
+
 // ---------------------------------------------------------------- bounded multi-hop Dijkstra pathfinder
 
 // ComputeRelayPath computes the lowest-cost loop-free source-routed relay path

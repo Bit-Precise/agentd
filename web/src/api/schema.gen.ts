@@ -748,6 +748,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/edges": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 列出 edge 站点
+         * @description `connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。
+         */
+        get: operations["listEdges"];
+        put?: never;
+        /**
+         * 预注册独立 edge 站点
+         * @description 按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+         *     签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+         */
+        post: operations["registerEdge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/edges/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出未使用的 edge 注册令牌 */
+        get: operations["listEdgeTokens"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/edges/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 作废 edge 注册令牌 */
+        delete: operations["revokeEdgeToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/edges/{edgeId}/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 为指定 edge 站点重新签发一次性加入令牌
+         * @description 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。
+         */
+        post: operations["createEdgeToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/edges/{edgeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        /** 查看 edge 站点 */
+        get: operations["getEdge"];
+        /**
+         * 更新 edge 站点配置
+         * @description 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。
+         */
+        put: operations["updateEdge"];
+        post?: never;
+        /**
+         * 注销 edge 站点
+         * @description 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。
+         */
+        delete: operations["removeEdge"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1057,6 +1169,10 @@ export interface components {
         RelayStatus: "registering" | "cert_pending" | "active" | "draining" | "disabled" | "failed" | "deleted";
         /** @enum {string} */
         RelayTokenStatus: "active" | "used" | "expired" | "revoked" | "deleted";
+        /** @enum {string} */
+        EdgeStatus: "registering" | "active" | "draining" | "disabled" | "failed" | "deleted";
+        /** @enum {string} */
+        EdgeTokenStatus: "active" | "used" | "expired" | "revoked" | "deleted";
         /** @description RFC 1123 label，小写，≤ 63 字符 */
         Label: string;
         /** @description ML-DSA-65 公钥（1952 字节），base64url 无填充，2603 字符 */
@@ -1508,6 +1624,59 @@ export interface components {
             /** @description base64url 编码的 RelayCert protobuf，与 relay 的 well-known 端点返回的相同 */
             cert: string;
         };
+        Edge: {
+            id: components["schemas"]["Uuid"];
+            status: components["schemas"]["EdgeStatus"];
+            name: components["schemas"]["Label"];
+            public_key?: components["schemas"]["PublicKey"];
+            /** @description 供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`） */
+            internal_url: string;
+            /** @description edge 控制面租约是否在线 */
+            connected: boolean;
+            /** Format: date-time */
+            connected_since?: string;
+            /** @description 当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表 */
+            readonly connected_relays?: string[];
+            /** @description 到各活跃 relay 隧道的实测 RTT（毫秒） */
+            readonly relay_rtt_ms?: {
+                [key: string]: number;
+            };
+        };
+        EdgeCreate: {
+            name: components["schemas"]["Label"];
+            /** @description 可选对外 PQ mTLS 成员入口地址（`host:port`，如 `edge-sg.example.com:443`）；也可留空由 agentedge 上报 */
+            internal_url?: string;
+            /** @description 一次性加入令牌有效期，Go duration，默认 24h */
+            ttl?: string;
+        };
+        EdgeUpdate: {
+            /** @description 更新对外 PQ mTLS 成员入口地址（`host:port`） */
+            internal_url?: string;
+        };
+        EdgeCreated: components["schemas"]["Edge"] & {
+            /** @description 严格绑定到该 edge 站点的一次性加入令牌；只返回这一次，传给独立部署的 agentedge */
+            join_token: string;
+            /** Format: date-time */
+            token_expires_at: string;
+        };
+        EdgeToken: {
+            id: components["schemas"]["Uuid"];
+            edge_id?: components["schemas"]["Uuid"];
+            edge_name: components["schemas"]["Label"];
+            status: components["schemas"]["EdgeTokenStatus"];
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        EdgeTokenCreate: {
+            /** @description Go duration，默认 24h */
+            ttl?: string;
+        };
+        EdgeTokenCreated: components["schemas"]["EdgeToken"] & {
+            /** @description 令牌明文，只返回这一次；写进 agentedge 配置的 control.join_token_env */
+            token: string;
+        };
         /** @enum {string} */
         AsyncJobKind: "provider.verify.dns" | "provider.verify.issuer" | "cert.issue.workspace" | "cert.issue.relay" | "dns.upsert" | "dns.delete" | "maintenance.gc";
         /** @enum {string} */
@@ -1618,6 +1787,8 @@ export interface components {
         GroupId: components["schemas"]["Uuid"];
         /** @description relay 实体 UUID */
         RelayId: components["schemas"]["Uuid"];
+        /** @description edge 站点实体 UUID */
+        EdgeId: components["schemas"]["Uuid"];
         /** @description 证书的稳定 UUID；name/path 参数只用于资源查找，不是实体主键。 */
         CertificateId: components["schemas"]["Uuid"];
     };
@@ -3034,6 +3205,213 @@ export interface operations {
                 };
             };
             404: components["responses"]["NotFound"];
+        };
+    };
+    listEdges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Edge"][];
+                };
+            };
+        };
+    };
+    registerEdge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EdgeCreate"];
+            };
+        };
+        responses: {
+            /** @description 已预注册并返回一次性加入令牌 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description edge 名称已存在（code NAME_TAKEN） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listEdgeTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeToken"][];
+                };
+            };
+        };
+    };
+    revokeEdgeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["schemas"]["Uuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已作废 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createEdgeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EdgeTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description 已签发 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EdgeTokenCreated"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getEdge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Edge"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    updateEdge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EdgeUpdate"];
+            };
+        };
+        responses: {
+            /** @description 已更新 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Edge"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    removeEdge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description edge 站点实体 UUID */
+                edgeId: components["parameters"]["EdgeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已注销 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["NotFound"];
+            /** @description edge 仍处于在线租约中（code EDGE_IN_USE） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
 }

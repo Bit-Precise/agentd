@@ -310,6 +310,9 @@ func (c *Coordinator) BuildRoster(ctx context.Context) (*pb.RosterUpdate, error)
 		})
 	}
 	for _, e := range edges {
+		if len(e.PublicKey) == 0 {
+			continue
+		}
 		_, online := edgeLeases[e.Name]
 		out.Edges = append(out.Edges, &pb.EdgePeerInfo{
 			Name:        e.Name,
@@ -629,6 +632,9 @@ func (c *Coordinator) buildWelcome(ctx context.Context, ws store.Workspace, n st
 	}
 	if edges, err := c.st.ListEdges(ctx); err == nil {
 		for _, e := range edges {
+			if len(e.PublicKey) == 0 {
+				continue
+			}
 			w.Edges = append(w.Edges, e.PublicKey)
 		}
 	}

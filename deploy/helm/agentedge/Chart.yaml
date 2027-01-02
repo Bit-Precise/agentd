@@ -1,0 +1,7 @@
+apiVersion: v2
+name: agentedge
+description: Standalone stateless HTTP service edge (agentedge) joining an agentserver with a bound join token (topology-independent from agentrelay)
+type: application
+version: 0.1.0
+appVersion: "edge"
+keywords: [agentd, agentedge, edge, https, zero-trust, mcp]

@@ -45,6 +45,8 @@ message EnrollResponse {
   string relay_name = 7;                   // 仅 Relay：控制面分配/绑定的权威 relay 名称
   string relay_domain = 8;                 // 仅 Relay：控制面绑定的精确单域名
   string relay_url = 9;                    // 仅 Relay：控制面绑定的对外 HTTPS URL
+  string edge_name = 10;                   // 仅 Edge：控制面分配/绑定的权威逻辑 edge 名称
+  string edge_internal_url = 11;           // 仅 Edge：控制面配置的权威对外内部成员入口地址（可覆盖本地配置）
 }
 
 // ---------------------------------------------------------------------------

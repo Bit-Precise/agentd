@@ -15,7 +15,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"agentd/internal/identity"
-	"agentd/internal/pqc"
 	"agentd/internal/session"
 	"agentd/internal/stream"
 	"agentd/internal/transport"
@@ -49,7 +48,9 @@ type Hub struct {
 	peerRelayKeys  map[string]*pb.RelayPeerInfo // raw pubkey -> info
 	edges          map[string]*pb.EdgePeerInfo  // raw pubkey -> info
 	edgeList       []*pb.EdgePeerInfo
-	peerSessions   map[string]*session.Mux // relay name -> active SESSION_RELAY_PEER mux
+	edgeHealth     map[string]edgeProbeState // edge name -> measured reachability & RTT (ms)
+	edgeProbing    map[string]bool           // edge name -> probe currently in flight
+	peerSessions   map[string]*session.Mux   // relay name -> active SESSION_RELAY_PEER mux
 	peerEntries    map[string]peerSessionEntry
 	peerSessionURL map[string]string
 	peerRTTMs      map[string]uint32
@@ -96,6 +97,8 @@ func NewHub(name string, key identity.PrivateKey, backend *Backend, dialOpts tra
 		peerRelays:     map[string]*pb.RelayPeerInfo{},
 		peerRelayKeys:  map[string]*pb.RelayPeerInfo{},
 		edges:          map[string]*pb.EdgePeerInfo{},
+		edgeHealth:     map[string]edgeProbeState{},
+		edgeProbing:    map[string]bool{},
 		peerSessions:   map[string]*session.Mux{},
 		peerEntries:    map[string]peerSessionEntry{},
 		peerSessionURL: map[string]string{},
@@ -175,9 +178,17 @@ func (h *Hub) applyRoster(r *pb.RosterUpdate) {
 	}
 	h.edges = map[string]*pb.EdgePeerInfo{}
 	h.edgeList = nil
+	activeEdges := make(map[string]*pb.EdgePeerInfo, len(r.Edges))
 	for _, ep := range r.Edges {
 		h.edges[string(ep.PublicKey)] = ep
 		h.edgeList = append(h.edgeList, ep)
+		activeEdges[ep.Name] = ep
+	}
+	for name, st := range h.edgeHealth {
+		ep, exists := activeEdges[name]
+		if !exists || ep.InternalUrl == "" || (st.url != "" && st.url != ep.InternalUrl) {
+			delete(h.edgeHealth, name)
+		}
 	}
 	h.rmu.Unlock()
 
@@ -202,21 +213,11 @@ func (h *Hub) isTrustedPeerRelay(pub []byte) (*pb.RelayPeerInfo, bool) {
 }
 
 func (h *Hub) pickEdge() *pb.EdgePeerInfo {
-	h.rmu.RLock()
-	defer h.rmu.RUnlock()
-	var fallback *pb.EdgePeerInfo
-	for _, ep := range h.edgeList {
-		if ep.InternalUrl == "" {
-			continue
-		}
-		if ep.Online {
-			return ep
-		}
-		if fallback == nil {
-			fallback = ep
-		}
+	cands := h.orderedEdges()
+	if len(cands) == 0 {
+		return nil
 	}
-	return fallback
+	return cands[0]
 }
 
 func (h *Hub) session(id []byte) *nodeSession {
@@ -728,45 +729,36 @@ func (h *Hub) getPeerMux(ctx context.Context, targetRelay, fallbackURL string, f
 // tunnelMemberHTTP connects a member's HTTP-service TLS stream directly to a
 // trusted agentedge's internal member endpoint over post-quantum TLS 1.3
 // (X25519MLKEM768) + ML-DSA-65 SPIFFE mTLS, prepending a verified HttpPeer
-// header. Because authentication uses the control-plane ML-DSA-65 CA and SPIFFE
-// URI SAN (spiffe://<domain>/edge/*), ClusterIP load-balancing across stateless
-// agentedge replicas works seamlessly without per-pod key pinning.
+// header. Candidate edges are ranked dynamically by online status, reachability,
+// and measured RTT (no colocation assumptions), failing over automatically when
+// dialing a candidate fails before any payload bytes are written.
 func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string) error {
-	ep := h.pickEdge()
-	if ep == nil {
+	cands := h.orderedEdges()
+	if len(cands) == 0 {
 		return fmt.Errorf("no online agentedge available")
 	}
 	caPEM, clientCert, ok := h.backend.Client.WorkloadTLS()
 	if !ok {
 		return fmt.Errorf("relay has no enrolled ML-DSA-65 workload certificate for member edge tunnel")
 	}
-	tlsCfg, err := pqc.InternalMTLSClientConfig(caPEM, clientCert, "edge")
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	addr := strings.TrimPrefix(ep.InternalUrl, "tls://")
-	addr = strings.TrimPrefix(addr, "https://")
-	addr = strings.TrimPrefix(addr, "tcp://")
-	if host, _, serr := net.SplitHostPort(addr); serr == nil && host != "" && net.ParseIP(host) == nil {
-		tlsCfg.ServerName = host
-	}
-	var raw net.Conn
-	if h.dialOpts.NetDial != nil {
-		raw, err = h.dialOpts.NetDial(ctx, "tcp", addr)
-	} else {
-		var d net.Dialer
-		raw, err = d.DialContext(ctx, "tcp", addr)
-	}
-	if err != nil {
-		return err
-	}
-	defer raw.Close()
 
-	conn := tls.Client(raw, tlsCfg)
-	if err := conn.HandshakeContext(ctx); err != nil {
-		return fmt.Errorf("edge internal PQ mTLS handshake: %w", err)
+	var conn *tls.Conn
+	var lastErr error
+	for _, ep := range cands {
+		c, rttMs, err := h.dialEdgeInternal(ep, caPEM, clientCert, 8*time.Second)
+		if err != nil {
+			h.recordEdgeDialFailure(ep.Name, ep.InternalUrl, err)
+			lastErr = fmt.Errorf("edge %s (%s): %w", ep.Name, ep.InternalUrl, err)
+			h.log.Warn("member http edge dial failed, trying next candidate",
+				"edge", ep.Name, "internal_url", ep.InternalUrl, "err", err)
+			continue
+		}
+		h.recordEdgeDialSuccess(ep.Name, ep.InternalUrl, rttMs)
+		conn = c
+		break
+	}
+	if conn == nil {
+		return lastErr
 	}
 	defer conn.Close()
 

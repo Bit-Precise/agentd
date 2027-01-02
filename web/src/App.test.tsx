@@ -23,6 +23,8 @@ const fixtures: Record<string, unknown> = {
   "GET /api/v1/admin/workspaces/home/members": [{ subject: "corp|alice", role: "owner", created_at: "2026-11-09T10:00:00Z", updated_at: "2026-11-09T10:00:00Z" }],
   "GET /api/v1/admin/relays": [{ id: "rel1", name: "relay-1", domain: "relay-1.agentsrv.test", url: "https://relay-1.agentsrv.test", public_key: key, status: "active", connected: true, ready: true }],
   "GET /api/v1/admin/relays/tokens": [{ id: "rt1", relay_name: "relay-1", status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
+  "GET /api/v1/admin/edges": [{ id: "edg1", name: "edge-1", internal_url: "edge-1.agentsrv.test:443", public_key: key, status: "active", connected: true }],
+  "GET /api/v1/admin/edges/tokens": [{ id: "et1", edge_name: "edge-1", status: "active", created_at: "2026-11-09T10:00:00Z", expires_at: "2026-11-10T10:00:00Z" }],
 
   // Workspace user API (/api/v1/workspaces/*)
   "GET /api/v1/workspaces": [{ id: wsID, name: "home", domain_id: "22222222-2222-4222-8222-222222222222", base_domain: "home.agentsrv.test", public_key: key, status: "active", created_at: "2026-11-09T10:00:00Z" }],
@@ -113,7 +115,7 @@ describe("console", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Overview" });
     const expectText: Record<string, string> = {
-      domains: "agentsrv.test", "dns-providers": "nothing here yet", "certificate-issuers": "letsencrypt", "auth-providers": "corp", users: "corp|alice", certificates: "workspace:home", server: "test", workspaces: "home.agentsrv.test", members: "corp|alice", relays: "relay-1", "relays-tokens": "rt1",
+      domains: "agentsrv.test", "dns-providers": "nothing here yet", "certificate-issuers": "letsencrypt", "auth-providers": "corp", users: "corp|alice", certificates: "workspace:home", server: "test", workspaces: "home.agentsrv.test", members: "corp|alice", relays: "relay-1", "relays-tokens": "rt1", edges: "edge-1", "edges-tokens": "et1",
     };
     for (const r of meta.resources) {
       history.pushState({}, "", r.scope === "workspace" ? `/admin/${r.key}/home` : `/admin/${r.key}`);

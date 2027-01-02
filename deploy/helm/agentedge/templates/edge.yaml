@@ -1,0 +1,185 @@
+{{- $full := include "agentedge.fullname" . -}}
+{{- $keySecret := default (printf "%s-key" $full) .Values.existingKeySecret -}}
+{{- $tokenSecret := default (printf "%s-join-token" $full) .Values.existingSecret -}}
+{{- $internalURL := default (printf "%s.%s.svc:%v" $full .Release.Namespace .Values.service.memberPort) .Values.edge.internalUrl -}}
+{{- if not .Values.existingKeySecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $keySecret }}
+  labels: {{- include "agentedge.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Stable ML-DSA-65 seed (32 bytes) shared across horizontal replicas of this
+  # logical edge site so rollouts and scale-outs preserve a single bound edge
+  # identity without needing a new join token.
+  key: {{ include "agentedge.keep" (list . $keySecret "key" (randBytes 32)) | quote }}
+{{- end }}
+{{- if not .Values.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $tokenSecret }}
+  labels: {{- include "agentedge.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  {{ .Values.existingSecretKey }}: {{ default (include "agentedge.keep" (list . $tokenSecret .Values.existingSecretKey "")) .Values.joinToken | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentedge.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    apiVersion: agentd/v1
+    kind: AgentedgeConfiguration
+    {{- if .Values.edge.name }}
+    name: {{ .Values.edge.name }}
+    {{- end }}
+    listen_https: ":8443"
+    listen_member_internal: ":8444"
+    internal_url: {{ $internalURL | quote }}
+    listen_ops: ":9090"
+    key_env: AGENTEDGE_KEY
+    control:
+      grpc_addr: {{ required "control.grpcAddr is required" .Values.control.grpcAddr | quote }}
+      {{- if .Values.control.serverName }}
+      server_name: {{ .Values.control.serverName | quote }}
+      {{- end }}
+      auth_mode: {{ default "mtls" .Values.control.authMode }}
+      {{- if .Values.control.caSecretName }}
+      ca_file: /etc/agentedge/control-ca/ca.crt
+      {{- else if .Values.control.caFetchUrl }}
+      ca_fetch_url: {{ .Values.control.caFetchUrl | quote }}
+      {{- end }}
+      join_token_env: AGENTEDGE_JOIN_TOKEN
+    cache:
+      ttl: {{ default "60s" .Values.cache.ttl }}
+      max_entries: {{ default 100000 .Values.cache.maxEntries }}
+    log: { level: {{ .Values.log.level }}, format: {{ .Values.log.format }} }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentedge.labels" . | nindent 4 }}
+spec:
+  replicas: {{ default 2 .Values.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: agentedge, app.kubernetes.io/instance: {{ .Release.Name }} }
+  template:
+    metadata:
+      labels: {{- include "agentedge.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%v|%v|%v|%v" .Values.edge .Values.control .Values.cache .Values.log | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532 }
+      containers:
+        - name: agentedge
+          image: {{ include "agentedge.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run", "-c", "/etc/agentedge/config.yaml"]
+          env:
+            - { name: AGENTEDGE_KEY, valueFrom: { secretKeyRef: { name: {{ $keySecret }}, key: key } } }
+            - { name: AGENTEDGE_JOIN_TOKEN, valueFrom: { secretKeyRef: { name: {{ $tokenSecret }}, key: {{ .Values.existingSecretKey }} } } }
+          ports:
+            - { name: https, containerPort: 8443 }
+            - { name: member, containerPort: 8444 }
+            - { name: ops, containerPort: 9090 }
+          readinessProbe: { httpGet: { path: /readyz, port: ops }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: ops }, initialDelaySeconds: 10, periodSeconds: 20 }
+          volumeMounts:
+            - { name: config, mountPath: /etc/agentedge/config.yaml, subPath: config.yaml }
+            {{- if .Values.control.caSecretName }}
+            - { name: control-ca, mountPath: /etc/agentedge/control-ca, readOnly: true }
+            {{- end }}
+          resources: {{- toYaml (.Values.resources | default dict) | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+      volumes:
+        - { name: config, configMap: { name: {{ $full }} } }
+        {{- if .Values.control.caSecretName }}
+        - name: control-ca
+          secret: { secretName: {{ .Values.control.caSecretName }}, items: [{ key: {{ .Values.control.caSecretKey }}, path: ca.crt }] }
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}
+  labels: {{- include "agentedge.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if and (eq .Values.service.type "LoadBalancer") .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.service.loadBalancerIP }}
+  {{- end }}
+  {{- if eq .Values.service.type "LoadBalancer" }}
+  externalTrafficPolicy: Local
+  {{- end }}
+  selector: { app.kubernetes.io/name: agentedge, app.kubernetes.io/instance: {{ .Release.Name }} }
+  ports:
+    - { name: https, port: {{ .Values.service.httpsPort }}, targetPort: https, protocol: TCP }
+    - { name: member, port: {{ .Values.service.memberPort }}, targetPort: member, protocol: TCP }
+    - { name: ops, port: {{ .Values.service.opsPort }}, targetPort: ops, protocol: TCP }
+{{- if .Values.tlsRoute.enabled }}
+{{- if not .Values.tlsRoute.hostnames }}{{ fail "tlsRoute.hostnames must contain at least one hostname when tlsRoute.enabled=true" }}{{ end }}
+{{- if not .Values.tlsRoute.parentRefs }}{{ fail "tlsRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "agentedge.labels" . | nindent 4 }}
+    {{- with .Values.tlsRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with .Values.tlsRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson .Values.tlsRoute.hostnames }}
+  parentRefs: {{ toYaml .Values.tlsRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $full }}
+          port: {{ .Values.service.httpsPort }}
+{{- end }}
+{{- if and .Values.memberTLSRoute .Values.memberTLSRoute.enabled }}
+{{- if not .Values.memberTLSRoute.hostnames }}{{ fail "memberTLSRoute.hostnames must contain at least one hostname when memberTLSRoute.enabled=true" }}{{ end }}
+{{- if not .Values.memberTLSRoute.parentRefs }}{{ fail "memberTLSRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $full }}-member
+  labels:
+    {{- include "agentedge.labels" . | nindent 4 }}
+    {{- with .Values.memberTLSRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with .Values.memberTLSRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson .Values.memberTLSRoute.hostnames }}
+  parentRefs: {{ toYaml .Values.memberTLSRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $full }}
+          port: {{ .Values.service.memberPort }}
+{{- end }}

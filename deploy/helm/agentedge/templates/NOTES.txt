@@ -1,0 +1,11 @@
+Standalone agentedge {{ .Chart.AppVersion }} is installed (release {{ .Release.Name }}).
+
+1. Enrollment & wildcard certificate delivery:
+   agentedge connects to {{ .Values.control.grpcAddr }} using its bound
+   join token (or persisted ML-DSA-65 site key), enrolls as a stateless
+   logical edge site, receives workspace wildcard certificates in memory,
+   and discovers relays dynamically from the control-plane roster.
+
+2. Check readiness:
+   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+   kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }} -f

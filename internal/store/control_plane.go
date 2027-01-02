@@ -15,13 +15,24 @@ import (
 
 const controlNotifyChannel = "agentd_control_events"
 
-// Edge is a registered stateless HTTP edge instance.
+// Edge is a registered stateless HTTP edge site (one or more stateless
+// replicas sharing a logical site identity and ML-DSA-65 key).
 type Edge struct {
 	Name        string
 	PublicKey   []byte
 	InternalURL string
+	Status      string
 	CreatedAt   time.Time
 	LastSeen    *time.Time
+}
+
+// EdgeToken is a one-time registration token bound to a specific edge site.
+type EdgeToken struct {
+	ID        string
+	EdgeName  string
+	Hash      []byte
+	ExpiresAt time.Time
+	CreatedAt time.Time
 }
 
 // PeerFailureState records a relay's most recent failed dial attempt to a peer.
@@ -85,34 +96,108 @@ func (s *Store) SetControlCA(ctx context.Context, certPEM, keySeed []byte) error
 	return err
 }
 
-// UpsertEdge registers or updates an edge instance.
+const edgeCols = `name, public_key, internal_url, status, created_at, last_seen`
+
+func scanEdge(row pgx.Row) (Edge, error) {
+	var e Edge
+	err := row.Scan(&e.Name, &e.PublicKey, &e.InternalURL, &e.Status, &e.CreatedAt, &e.LastSeen)
+	return e, notFound(err)
+}
+
+// CreateEdge pre-registers a standalone edge site. PublicKey may be nil while
+// status is registering (waiting for agentedge to enroll with its bound token).
+func (s *Store) CreateEdge(ctx context.Context, e Edge) error {
+	st := e.Status
+	if st == "" {
+		if len(e.PublicKey) > 0 {
+			st = "active"
+		} else {
+			st = "registering"
+		}
+	}
+	var pub any
+	if len(e.PublicKey) > 0 {
+		pub = e.PublicKey
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO edges(name, public_key, internal_url, status) VALUES ($1, $2, $3, $4)`,
+		e.Name, pub, e.InternalURL, st)
+	if isUnique(err) {
+		return fmt.Errorf("%w: edge name or key already registered", ErrConflict)
+	}
+	return err
+}
+
+// BindEdgeKey binds an enrolling agentedge's ML-DSA-65 public key onto a
+// pre-registered edge site. If the site already has a public key, it must
+// match. If the site already has a configured internal_url, it is preserved
+// unless empty; otherwise the enrolling edge's reported internal_url is saved.
+func (s *Store) BindEdgeKey(ctx context.Context, name string, pubKey []byte, internalURL string) (Edge, error) {
+	row := s.pool.QueryRow(ctx, `UPDATE edges
+		SET public_key = COALESCE(public_key, $2),
+		    internal_url = CASE WHEN internal_url <> '' THEN internal_url ELSE $3 END,
+		    status = CASE WHEN status IN ('draining', 'disabled', 'deleted') THEN status ELSE 'active' END,
+		    last_seen = now()
+		WHERE name = $1 AND (public_key IS NULL OR public_key = $2)
+		RETURNING `+edgeCols, name, pubKey, internalURL)
+	e, err := scanEdge(row)
+	if err != nil {
+		if isUnique(err) {
+			return Edge{}, fmt.Errorf("%w: edge key already bound to another edge", ErrConflict)
+		}
+		if errors.Is(err, ErrNotFound) {
+			if existing, gerr := s.GetEdge(ctx, name); gerr == nil && len(existing.PublicKey) > 0 {
+				return Edge{}, fmt.Errorf("%w: edge %q is bound to a different public key", ErrConflict, name)
+			}
+		}
+		return Edge{}, err
+	}
+	return e, nil
+}
+
+// UpsertEdge registers or updates an edge instance (shared bootstrap token path).
 func (s *Store) UpsertEdge(ctx context.Context, e Edge) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO edges(name, public_key, internal_url, last_seen)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (name) DO UPDATE SET public_key=EXCLUDED.public_key, internal_url=EXCLUDED.internal_url, last_seen=now()`,
+	_, err := s.pool.Exec(ctx, `INSERT INTO edges(name, public_key, internal_url, status, last_seen)
+		VALUES ($1, $2, $3, 'active', now())
+		ON CONFLICT (name) DO UPDATE SET public_key=EXCLUDED.public_key,
+			internal_url=CASE WHEN EXCLUDED.internal_url <> '' THEN EXCLUDED.internal_url ELSE edges.internal_url END,
+			status='active', last_seen=now()`,
 		e.Name, e.PublicKey, e.InternalURL)
+	return err
+}
+
+// UpdateEdge updates an existing edge site's internal_url by name.
+func (s *Store) UpdateEdge(ctx context.Context, name, internalURL string) (Edge, error) {
+	row := s.pool.QueryRow(ctx, `UPDATE edges SET internal_url=$2 WHERE name=$1 RETURNING `+edgeCols, name, internalURL)
+	return scanEdge(row)
+}
+
+// TouchEdge records that an edge connected.
+func (s *Store) TouchEdge(ctx context.Context, name string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE edges SET last_seen=now() WHERE name=$1`, name)
 	return err
 }
 
 // GetEdge returns an edge by name.
 func (s *Store) GetEdge(ctx context.Context, name string) (Edge, error) {
-	var e Edge
-	err := s.pool.QueryRow(ctx, `SELECT name, public_key, internal_url, created_at, last_seen FROM edges WHERE name=$1`, name).
-		Scan(&e.Name, &e.PublicKey, &e.InternalURL, &e.CreatedAt, &e.LastSeen)
-	return e, notFound(err)
+	return scanEdge(s.pool.QueryRow(ctx, `SELECT `+edgeCols+` FROM edges WHERE name=$1`, name))
+}
+
+// GetEdgeByKey returns an edge by its bound ML-DSA-65 public key.
+func (s *Store) GetEdgeByKey(ctx context.Context, key []byte) (Edge, error) {
+	return scanEdge(s.pool.QueryRow(ctx, `SELECT `+edgeCols+` FROM edges WHERE public_key=$1`, key))
 }
 
 // ListEdges returns all registered edges ordered by name.
 func (s *Store) ListEdges(ctx context.Context) ([]Edge, error) {
-	rows, err := s.pool.Query(ctx, `SELECT name, public_key, internal_url, created_at, last_seen FROM edges ORDER BY name`)
+	rows, err := s.pool.Query(ctx, `SELECT `+edgeCols+` FROM edges ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Edge
 	for rows.Next() {
-		var e Edge
-		if err := rows.Scan(&e.Name, &e.PublicKey, &e.InternalURL, &e.CreatedAt, &e.LastSeen); err != nil {
+		e, err := scanEdge(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, e)
@@ -128,6 +213,58 @@ func (s *Store) DeleteEdge(ctx context.Context, name string) error {
 		return ErrNotFound
 	}
 	return err
+}
+
+// CreateEdgeToken stores a one-time registration token hash bound to t.EdgeName.
+func (s *Store) CreateEdgeToken(ctx context.Context, t EdgeToken) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO edge_tokens(id, edge_name, token_hash, expires_at) VALUES ($1,$2,$3,$4)`, t.ID, t.EdgeName, t.Hash, t.ExpiresAt)
+	if isFK(err) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ListEdgeTokens lists unused edge registration tokens.
+func (s *Store) ListEdgeTokens(ctx context.Context) ([]EdgeToken, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, edge_name, expires_at, created_at FROM edge_tokens WHERE used_at IS NULL ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EdgeToken
+	for rows.Next() {
+		var t EdgeToken
+		if err := rows.Scan(&t.ID, &t.EdgeName, &t.ExpiresAt, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// DeleteEdgeToken revokes an edge registration token.
+func (s *Store) DeleteEdgeToken(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM edge_tokens WHERE id=$1`, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ConsumeEdgeToken atomically consumes a valid unused edge token and returns
+// the bound edge name.
+func (s *Store) ConsumeEdgeToken(ctx context.Context, hash []byte) (string, error) {
+	var edgeName string
+	err := s.pool.QueryRow(ctx, `UPDATE edge_tokens SET used_at=now()
+		WHERE token_hash=$1 AND used_at IS NULL AND expires_at > now()
+		RETURNING edge_name`, hash).Scan(&edgeName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("%w: edge registration token invalid, used or expired", ErrNotFound)
+	}
+	if err != nil {
+		return "", err
+	}
+	return edgeName, nil
 }
 
 // RenewComponentLease refreshes a relay or edge lease in PostgreSQL.

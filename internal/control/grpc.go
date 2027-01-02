@@ -193,6 +193,7 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 
 	name := strings.TrimSpace(req.Name)
 	var relayRec store.Relay
+	var edgeRec store.Edge
 
 	switch kindStr {
 	case "relay":
@@ -278,31 +279,92 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 		}
 
 	case "edge":
-		if !identity.ValidLabel(name) {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid component name %q", name)
+		internalURL := ""
+		if er := req.GetEdge(); er != nil {
+			internalURL = strings.TrimSpace(er.InternalUrl)
 		}
 		authenticated := false
+		boundMode := false
+
+		// 1. Existing valid SPIFFE credential (seamless rotation).
 		if p, err := g.authenticate(ctx); err == nil {
-			if p.Kind != "edge" || p.Name != name {
+			if p.Kind != "edge" {
+				return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll edge", p.SPIFFEID)
+			}
+			if name != "" && p.Name != name {
 				return nil, status.Errorf(codes.PermissionDenied, "credential %s cannot enroll edge/%s", p.SPIFFEID, name)
+			}
+			name = p.Name
+			if existing, gerr := g.C.st.GetEdge(ctx, name); gerr == nil {
+				edgeRec = existing
+				boundMode = true
 			}
 			authenticated = true
 		}
+
+		// 2. Bound one-time edge join token (from POST /api/v1/admin/edges or /edges/{id}/tokens).
+		if !authenticated {
+			if bearer := extractBearer(ctx); bearer != "" {
+				if boundName, err := g.C.st.ConsumeEdgeToken(ctx, store.HashToken(bearer)); err == nil {
+					if name != "" && name != boundName {
+						return nil, status.Errorf(codes.PermissionDenied, "join token is bound to edge %q, not %q", boundName, name)
+					}
+					name = boundName
+					e, eerr := g.C.st.GetEdge(ctx, name)
+					if eerr != nil {
+						return nil, status.Errorf(codes.NotFound, "bound edge %q not found", name)
+					}
+					edgeRec = e
+					boundMode = true
+					authenticated = true
+				}
+			}
+		}
+
+		// 3. Reconnect with already-bound ML-DSA-65 public key (e.g. pod restart
+		//    or horizontal sibling replicas sharing the site's persistent edge.key Secret).
+		if !authenticated {
+			if e, err := g.C.st.GetEdgeByKey(ctx, req.DataPublicKey); err == nil {
+				if name == "" || e.Name == name {
+					name = e.Name
+					edgeRec = e
+					boundMode = true
+					authenticated = true
+				}
+			}
+		}
+
+		// 4. Legacy shared bootstrap token (bundled single-cluster deployments / tests).
 		if !authenticated && g.checkEdgeBootstrapToken(extractBearer(ctx)) {
 			authenticated = true
 		}
+
 		if !authenticated {
-			return nil, status.Error(codes.Unauthenticated, "valid bootstrap token or existing ML-DSA-65 workload credential required")
+			return nil, status.Error(codes.Unauthenticated, "valid bound edge join token, bootstrap token, or existing ML-DSA-65 workload credential required")
 		}
-		internalURL := ""
-		if er := req.GetEdge(); er != nil {
-			internalURL = er.InternalUrl
+		if !identity.ValidLabel(name) {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid component name %q", name)
 		}
-		if err := g.C.st.UpsertEdge(ctx, store.Edge{Name: name, PublicKey: req.DataPublicKey, InternalURL: internalURL}); err != nil {
-			return nil, status.Errorf(codes.Internal, "register edge: %v", err)
+
+		if boundMode {
+			bound, err := g.C.st.BindEdgeKey(ctx, name, req.DataPublicKey, internalURL)
+			if err != nil {
+				return nil, status.Errorf(codes.AlreadyExists, "bind edge key: %v", err)
+			}
+			edgeRec = bound
+			_ = g.C.st.TouchEdge(ctx, name)
+		} else {
+			if err := g.C.st.UpsertEdge(ctx, store.Edge{Name: name, PublicKey: req.DataPublicKey, InternalURL: internalURL}); err != nil {
+				return nil, status.Errorf(codes.Internal, "register edge: %v", err)
+			}
+			if e, err := g.C.st.GetEdge(ctx, name); err == nil {
+				edgeRec = e
+			} else {
+				edgeRec = store.Edge{Name: name, PublicKey: req.DataPublicKey, InternalURL: internalURL}
+			}
 		}
 		_ = g.C.st.RenewComponentLease(ctx, "edge", name, defaultLeaseTTL, true)
-		g.C.log.Info("edge enrolled", "edge", name, "internal_url", internalURL)
+		g.C.log.Info("edge enrolled", "edge", name, "internal_url", edgeRec.InternalURL)
 	}
 
 	// Sign ML-DSA-65 CSR and optionally issue short-lived bearer token.
@@ -317,6 +379,9 @@ func (g *ControlGRPC) Enroll(ctx context.Context, req *pb.EnrollRequest) (*pb.En
 			resp.RelayDomain = RelayHost(relayRec.URL)
 		}
 		resp.RelayUrl = relayRec.URL
+	} else if kindStr == "edge" {
+		resp.EdgeName = edgeRec.Name
+		resp.EdgeInternalUrl = edgeRec.InternalURL
 	}
 	if len(req.CsrDer) > 0 {
 		certPEM, spiffe, exp, err := g.CA.SignWorkloadCSR(req.CsrDer, kindStr, name, g.CertTTL)

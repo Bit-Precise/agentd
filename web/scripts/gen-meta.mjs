@@ -150,6 +150,7 @@ function buildMeta(spec) {
     const seg = ops.find((o) => o.id === r.list).path.split("/").filter((s) => !s.startsWith("{")).pop();
     r.label = seg === "workspaces" ? "workspaces" : seg;
     if (r.key === "relays-tokens") r.label = "relay tokens";
+    if (r.key === "edges-tokens") r.label = "edge tokens";
   }
 
   return {

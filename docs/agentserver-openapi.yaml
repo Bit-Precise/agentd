@@ -52,7 +52,7 @@ x-rbac:
     本文档的每个 operation 都要求 instance_admin。普通用户的 workspace role 只在 user API 文档中出现；当前部署的静态
     AdminToken 是 instance_admin，UserBearer 在接入 OIDC 后映射到 users 与 workspace_members。
 x-instance-admin:
-  managed_resources: [domains, dns_providers, certificate_issuers, users, workspaces, nodes, routes, policies, relays]
+  managed_resources: [domains, dns_providers, certificate_issuers, users, workspaces, nodes, routes, policies, relays, edges]
   provider_support:
     dns: [dnspod, cloudflare]
     certificate_issuer: [lets_encrypt, google_trust_services]
@@ -131,6 +131,14 @@ x-state-machines:
     initial: active
     terminal: [used, expired, revoked, deleted]
     transitions: {active: [used, expired, revoked, deleted], used: [deleted], expired: [deleted], revoked: [deleted], deleted: []}
+  edge:
+    initial: registering
+    terminal: [deleted]
+    transitions: {registering: [active, failed, deleted], active: [draining, disabled, failed, deleted], draining: [active, disabled, deleted], disabled: [active, deleted], failed: [registering, active, deleted], deleted: []}
+  edge_token:
+    initial: active
+    terminal: [used, expired, revoked, deleted]
+    transitions: {active: [used, expired, revoked, deleted], used: [deleted], expired: [deleted], revoked: [deleted], deleted: []}
 x-join-token-invariant:
   probe_is_non_consuming: true
   consume_is_atomic: true
@@ -190,6 +198,8 @@ tags:
     description: 基于 PostgreSQL 的持久化异步任务队列（证书签发、DNS 记录管理、周期清理）
   - name: relays
     description: relay 注册、候选池、证书与状态
+  - name: edges
+    description: 独立部署的 agentedge HTTP 边缘站点注册、绑定加入令牌与运行状态
 
 paths:
   /domains:
@@ -1374,6 +1384,177 @@ paths:
                 items: { $ref: "#/components/schemas/RelayCert" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /edges:
+    get:
+      tags: [edges]
+      operationId: listEdges
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 列出 edge 站点
+      description: "`connected` 表示该逻辑 edge 站点当前有活跃控制面租约；展示已直连 relay 及实测 RTT。"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Edge" }
+    post:
+      tags: [edges]
+      operationId: registerEdge
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 预注册独立 edge 站点
+      description: |
+        按逻辑站点名预注册一套独立部署的 agentedge（可水平多副本共享同一份 ML-DSA-65 数据面私钥），
+        签发严格绑定到该 edge 站点的一次性 `join_token`。agentedge 与 agentrelay 完全解耦，无需 colocate。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EdgeCreate" }
+      responses:
+        "201":
+          description: 已预注册并返回一次性加入令牌
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EdgeCreated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: edge 名称已存在（code NAME_TAKEN）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /edges/tokens:
+    get:
+      tags: [edges]
+      operationId: listEdgeTokens
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 列出未使用的 edge 注册令牌
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/EdgeToken" }
+
+  /edges/tokens/{tokenId}:
+    parameters:
+      - name: tokenId
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Uuid" }
+    delete:
+      tags: [edges]
+      operationId: revokeEdgeToken
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 作废 edge 注册令牌
+      responses:
+        "204": { description: 已作废 }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /edges/{edgeId}/tokens:
+    parameters:
+      - $ref: "#/components/parameters/EdgeId"
+    post:
+      tags: [edges]
+      operationId: createEdgeToken
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 为指定 edge 站点重新签发一次性加入令牌
+      description: 为已预注册的 edge 站点签发严格绑定到该站点的一次性加入令牌，明文只在本次响应返回。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EdgeTokenCreate" }
+      responses:
+        "201":
+          description: 已签发
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EdgeTokenCreated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /edges/{edgeId}:
+    parameters:
+      - $ref: "#/components/parameters/EdgeId"
+    get:
+      tags: [edges]
+      operationId: getEdge
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 查看 edge 站点
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Edge" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [edges]
+      operationId: updateEdge
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 更新 edge 站点配置
+      description: 更新 edge 的对外 PQ mTLS 成员入口地址（`internal_url`），并自动向所有在线 relay 与 edge 刷新名册广播。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EdgeUpdate" }
+      responses:
+        "200":
+          description: 已更新
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Edge" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [edges]
+      operationId: removeEdge
+      x-audit: required
+      x-audience: [web_user]
+      x-authorization:
+        scope: instance
+        roles: [instance_admin]
+      summary: 注销 edge 站点
+      description: 删除离线或僵尸 edge 记录，并向 relay 与 workspace 刷新广播。
+      responses:
+        "204": { description: 已注销 }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: edge 仍处于在线租约中（code EDGE_IN_USE）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
 components:
   securitySchemes:
     AdminToken:
@@ -1407,6 +1588,12 @@ components:
       in: path
       required: true
       description: relay 实体 UUID
+      schema: { $ref: "#/components/schemas/Uuid" }
+    EdgeId:
+      name: edgeId
+      in: path
+      required: true
+      description: edge 站点实体 UUID
       schema: { $ref: "#/components/schemas/Uuid" }
     CertificateId:
       name: certificateId
@@ -1788,6 +1975,12 @@ components:
       type: string
       enum: [registering, cert_pending, active, draining, disabled, failed, deleted]
     RelayTokenStatus:
+      type: string
+      enum: [active, used, expired, revoked, deleted]
+    EdgeStatus:
+      type: string
+      enum: [registering, active, draining, disabled, failed, deleted]
+    EdgeTokenStatus:
       type: string
       enum: [active, used, expired, revoked, deleted]
     Label:
@@ -2317,6 +2510,78 @@ components:
         cert:
           type: string
           description: base64url 编码的 RelayCert protobuf，与 relay 的 well-known 端点返回的相同
+
+    Edge:
+      type: object
+      required: [id, name, internal_url, status, connected]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        status: { $ref: "#/components/schemas/EdgeStatus" }
+        name: { $ref: "#/components/schemas/Label" }
+        public_key: { $ref: "#/components/schemas/PublicKey" }
+        internal_url:
+          type: string
+          description: 供任意集群 relay 通过 PQ SPIFFE mTLS 拨号转发成员 HTTP 流的入口地址（host:port，如 `edge-sg.example.com:443`）
+        connected: { type: boolean, description: edge 控制面租约是否在线 }
+        connected_since: { type: string, format: date-time }
+        connected_relays:
+          type: array
+          readOnly: true
+          items: { type: string }
+          description: 当前已建立 SESSION_EDGE 保活隧道的 relay 名称列表
+        relay_rtt_ms:
+          type: object
+          readOnly: true
+          additionalProperties: { type: integer }
+          description: 到各活跃 relay 隧道的实测 RTT（毫秒）
+    EdgeCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: "#/components/schemas/Label" }
+        internal_url:
+          type: string
+          description: 可选对外 PQ mTLS 成员入口地址（`host:port`，如 `edge-sg.example.com:443`）；也可留空由 agentedge 上报
+        ttl: { type: string, description: 一次性加入令牌有效期，Go duration，默认 24h }
+    EdgeUpdate:
+      type: object
+      properties:
+        internal_url:
+          type: string
+          description: 更新对外 PQ mTLS 成员入口地址（`host:port`）
+    EdgeCreated:
+      allOf:
+        - $ref: "#/components/schemas/Edge"
+        - type: object
+          required: [join_token, token_expires_at]
+          properties:
+            join_token:
+              type: string
+              description: 严格绑定到该 edge 站点的一次性加入令牌；只返回这一次，传给独立部署的 agentedge
+            token_expires_at:
+              type: string
+              format: date-time
+    EdgeToken:
+      type: object
+      required: [id, edge_name, status, expires_at, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        edge_id: { $ref: "#/components/schemas/Uuid" }
+        edge_name: { $ref: "#/components/schemas/Label" }
+        status: { $ref: "#/components/schemas/EdgeTokenStatus" }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    EdgeTokenCreate:
+      type: object
+      properties:
+        ttl: { type: string, description: Go duration，默认 24h }
+    EdgeTokenCreated:
+      allOf:
+        - $ref: "#/components/schemas/EdgeToken"
+        - type: object
+          required: [token]
+          properties:
+            token: { type: string, description: 令牌明文，只返回这一次；写进 agentedge 配置的 control.join_token_env }
 
     AsyncJobKind:
       type: string
