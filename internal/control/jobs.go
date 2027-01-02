@@ -563,6 +563,7 @@ func updateInstanceSettingsAtomic(ctx context.Context, st *store.Store, mutate f
 		var issuers []adminapi.CertificateIssuer
 		if len(settings.DomainsJSON) > 0 {
 			_ = json.Unmarshal(settings.DomainsJSON, &domains)
+			domains = canonicalizeInstanceDomains(domains)
 		}
 		if len(settings.DNSProvidersJSON) > 0 {
 			_ = json.Unmarshal(settings.DNSProvidersJSON, &providers)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/acme"
+	"golang.org/x/net/publicsuffix"
 
 	"agentd/internal/adminapi"
 	"agentd/internal/identity"
@@ -95,6 +96,109 @@ func openStringPtr(st *store.Store, s *string) (string, error) {
 		return "", nil
 	}
 	return openSecret(st, *s)
+}
+
+// RegistrableDomain returns the canonical eTLD+1 (registrable root domain) for
+// host using the Public Suffix List (e.g. "nj.cs.ac.cn" -> "cs.ac.cn",
+// "agent.ucas.cs.ac.cn" -> "cs.ac.cn", "agentsrv.test" -> "agentsrv.test").
+// Returns an error if host is not a valid domain or is itself a public suffix
+// (such as "ac.cn" or "com").
+func RegistrableDomain(host string) (string, error) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if !identity.ValidDomain(h) {
+		return "", fmt.Errorf("invalid domain %q", host)
+	}
+	etld1, err := publicsuffix.EffectiveTLDPlusOne(h)
+	if err != nil {
+		return "", fmt.Errorf("domain %q is not under a registrable public suffix: %w", h, err)
+	}
+	return etld1, nil
+}
+
+// ValidateRootDomain verifies that domain is itself a canonical registrable
+// root domain (eTLD+1, such as "cs.ac.cn" or "example.com") rather than a
+// subdomain (such as "nj.cs.ac.cn") or a bare public suffix (such as "ac.cn").
+func ValidateRootDomain(domain string) (string, error) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	etld1, err := RegistrableDomain(h)
+	if err != nil {
+		return "", err
+	}
+	if h != etld1 {
+		return "", fmt.Errorf("domain %q must be a registrable root domain (use %q instead; subdomains are managed automatically under it)", h, etld1)
+	}
+	return etld1, nil
+}
+
+// validateWorkspaceDomain verifies an optional workspace parent domain suffix
+// (e.g. "agent.ucas.cs.ac.cn") belongs to rootDomain (e.g. "cs.ac.cn").
+func validateWorkspaceDomain(rootDomain string, wsDomain *string) (*string, error) {
+	if wsDomain == nil {
+		return nil, nil
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*wsDomain), "."))
+	if h == "" {
+		return nil, nil
+	}
+	if !identity.ValidDomain(h) {
+		return nil, fmt.Errorf("invalid workspace_domain %q", *wsDomain)
+	}
+	if !inZone(h, rootDomain) {
+		return nil, fmt.Errorf("workspace_domain %q must be equal to or a subdomain of %q", h, rootDomain)
+	}
+	return &h, nil
+}
+
+// canonicalizeInstanceDomains normalizes legacy persisted InstanceDomain rows
+// to eTLD+1 root domains so subdomains (e.g. agent.ucas.cs.ac.cn, nj.cs.ac.cn)
+// collapse cleanly into their parent registrable root domain (cs.ac.cn),
+// preserving any subdomain workspace_domain suffix.
+func canonicalizeInstanceDomains(domains []adminapi.InstanceDomain) []adminapi.InstanceDomain {
+	if len(domains) == 0 {
+		return domains
+	}
+	out := make([]adminapi.InstanceDomain, 0, len(domains))
+	byRoot := make(map[string]int, len(domains))
+	for _, d := range domains {
+		orig := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.Domain), "."))
+		if orig == "" {
+			continue
+		}
+		root, err := RegistrableDomain(orig)
+		if err != nil {
+			root = orig
+		}
+		d.Domain = root
+		d.Name = root
+		if orig != root && (d.WorkspaceDomain == nil || strings.TrimSpace(*d.WorkspaceDomain) == "") {
+			ws := orig
+			d.WorkspaceDomain = &ws
+		}
+		if idx, exists := byRoot[root]; exists {
+			existing := &out[idx]
+			if d.Default {
+				existing.Default = true
+			}
+			if (existing.WorkspaceDomain == nil || *existing.WorkspaceDomain == "") && d.WorkspaceDomain != nil && *d.WorkspaceDomain != "" {
+				existing.WorkspaceDomain = d.WorkspaceDomain
+			}
+			if (existing.DnsProviderId == nil || *existing.DnsProviderId == "") && d.DnsProviderId != nil && *d.DnsProviderId != "" {
+				existing.DnsProviderId = d.DnsProviderId
+			}
+			if (existing.CertificateIssuerId == nil || *existing.CertificateIssuerId == "") && d.CertificateIssuerId != nil && *d.CertificateIssuerId != "" {
+				existing.CertificateIssuerId = d.CertificateIssuerId
+			}
+			if (existing.Status == nil || *existing.Status != adminapi.DomainStatusReady) && d.Status != nil && *d.Status == adminapi.DomainStatusReady {
+				existing.Status = d.Status
+				existing.LastError = d.LastError
+				existing.VerifiedAt = d.VerifiedAt
+			}
+			continue
+		}
+		byRoot[root] = len(out)
+		out = append(out, d)
+	}
+	return out
 }
 
 func normalizeZones(zones []string) ([]string, error) {
@@ -195,6 +299,7 @@ func (r *dynamicIssuerResolver) resolve(ctx context.Context, baseDomain string) 
 	var issuers []adminapi.CertificateIssuer
 	if len(settings.DomainsJSON) > 0 {
 		_ = json.Unmarshal(settings.DomainsJSON, &domains)
+		domains = canonicalizeInstanceDomains(domains)
 	}
 	if len(settings.DNSProvidersJSON) > 0 {
 		_ = json.Unmarshal(settings.DNSProvidersJSON, &providers)
@@ -224,7 +329,9 @@ func (r *dynamicIssuerResolver) resolve(ctx context.Context, baseDomain string) 
 		}
 	}
 
-	// 1. Check longest matching InstanceDomain binding (explicit domain -> dns_provider / certificate_issuer).
+	// 1. Match InstanceDomain by registrable root domain (eTLD+1) first,
+	// falling back to longest zone suffix match.
+	targetRoot, _ := RegistrableDomain(target)
 	var matchedDomain *adminapi.InstanceDomain
 	for i := range domains {
 		d := &domains[i]
@@ -232,7 +339,14 @@ func (r *dynamicIssuerResolver) resolve(ctx context.Context, baseDomain string) 
 			continue
 		}
 		dom := strings.ToLower(strings.TrimSuffix(d.Domain, "."))
-		if dom == "" || !inZone(target, dom) {
+		if dom == "" {
+			continue
+		}
+		if targetRoot != "" && dom == targetRoot {
+			matchedDomain = d
+			break
+		}
+		if !inZone(target, dom) {
 			continue
 		}
 		if matchedDomain == nil || len(dom) > len(strings.TrimSuffix(strings.ToLower(matchedDomain.Domain), ".")) {
@@ -552,12 +666,21 @@ func (r *dynamicIssuerResolver) hasReadyDomain(ctx context.Context, host string)
 	}
 	if len(settings.DomainsJSON) > 0 {
 		_ = json.Unmarshal(settings.DomainsJSON, &allDomains)
+		allDomains = canonicalizeInstanceDomains(allDomains)
 	}
 	target := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	targetRoot, _ := RegistrableDomain(target)
 	for i := range allDomains {
 		d := &allDomains[i]
 		dom := strings.ToLower(strings.TrimSuffix(d.Domain, "."))
-		if dom == "" || !inZone(target, dom) {
+		if dom == "" {
+			continue
+		}
+		if targetRoot != "" && dom == targetRoot {
+			matchedDomain = d
+			break
+		}
+		if !inZone(target, dom) {
 			continue
 		}
 		if matchedDomain == nil || len(dom) > len(strings.TrimSuffix(strings.ToLower(matchedDomain.Domain), ".")) {

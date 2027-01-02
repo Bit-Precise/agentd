@@ -125,11 +125,30 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	}
 	ciID := *ciResp.JSON200.Id
 
-	// 3. Create an InstanceDomain bound to both the DNS provider and the issuer.
-	//    Doing this AFTER creating the provider/issuer also verifies that saving
-	//    the domain does NOT wipe the encrypted credentials from instance_settings.
+	// 3. Reject subdomain registration directly under InstanceDomain (must be eTLD+1 root domain).
+	if badDom, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.CreateInstanceDomainJSONRequestBody{
+		Domain:              "nj.cs.ac.cn",
+		Default:             false,
+		DnsProviderId:       &dpID,
+		CertificateIssuerId: &ciID,
+	}); err != nil || badDom.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("expected 400 for subdomain InstanceDomain nj.cs.ac.cn, got %v %d %s", err, badDom.StatusCode(), badDom.Body)
+	}
+	if badTLD, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.CreateInstanceDomainJSONRequestBody{
+		Domain:  "ac.cn",
+		Default: false,
+	}); err != nil || badTLD.StatusCode() != http.StatusBadRequest {
+		t.Fatalf("expected 400 for bare public suffix ac.cn, got %v %d %s", err, badTLD.StatusCode(), badTLD.Body)
+	}
+
+	// Create the canonical eTLD+1 root InstanceDomain ("cs.ac.cn") with
+	// workspace_domain "agent.ucas.cs.ac.cn", bound to both DNS provider and issuer.
+	// Doing this AFTER creating the provider/issuer also verifies that saving
+	// the domain does NOT wipe the encrypted credentials from instance_settings.
+	wsSuffix := "agent.ucas.cs.ac.cn"
 	domResp, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.CreateInstanceDomainJSONRequestBody{
-		Domain:              "agent.ucas.cs.ac.cn",
+		Domain:              "cs.ac.cn",
+		WorkspaceDomain:     &wsSuffix,
 		Default:             true,
 		DnsProviderId:       &dpID,
 		CertificateIssuerId: &ciID,
@@ -275,14 +294,21 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 		t.Fatalf("list dns providers leaked secret: %s", b)
 	}
 
-	// 7. Pre-registering a relay under the ready domain returns a bound join_token
-	//    and immediately enqueues public TLS certificate issuance through the same
-	//    ACME DNS-01 + GTS EAB issuer and exposes it via /certificates.
+	// 7. Pre-registering relays on any subdomain under cs.ac.cn (e.g.
+	//    relay-1.agent.ucas.cs.ac.cn and relay.nj.cs.ac.cn) resolves to the
+	//    single ready root domain cs.ac.cn, returns a bound join_token, and
+	//    immediately enqueues public TLS certificate issuance through GTS EAB.
 	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{
 		Name:   "relay-1",
 		Domain: "relay-1.agent.ucas.cs.ac.cn",
 	}); err != nil || r.JSON201 == nil || r.JSON201.JoinToken == "" {
 		t.Fatalf("register relay: %v %s", err, r.Body)
+	}
+	if rNJ, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{
+		Name:   "relay-nj",
+		Domain: "relay.nj.cs.ac.cn",
+	}); err != nil || rNJ.JSON201 == nil || rNJ.JSON201.JoinToken == "" {
+		t.Fatalf("register relay under nj.cs.ac.cn: %v %s", err, rNJ.Body)
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for {
@@ -409,13 +435,13 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 
 	// 1. Domain with neither provider nor issuer stays pending and rejects relay creation.
 	domUnbound, err := cl.CreateInstanceDomainWithResponse(ctx, adminapi.InstanceDomainWrite{
-		Domain:  "unbound.example.test",
+		Domain:  "unbound.test",
 		Default: false,
 	})
 	if err != nil || domUnbound.JSON201 == nil || domUnbound.JSON201.Status == nil || *domUnbound.JSON201.Status != adminapi.DomainStatusPending {
 		t.Fatalf("unbound domain should be pending, got: %v %s", err, domUnbound.Body)
 	}
-	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "r-unbound", Domain: "r-unbound.unbound.example.test"}); err != nil || r.StatusCode() != http.StatusConflict || r.JSON409 == nil || r.JSON409.Error.Code != "DOMAIN_NOT_READY" {
+	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "r-unbound", Domain: "r-unbound.unbound.test"}); err != nil || r.StatusCode() != http.StatusConflict || r.JSON409 == nil || r.JSON409.Error.Code != "DOMAIN_NOT_READY" {
 		t.Fatalf("relay on pending domain should fail with 409 DOMAIN_NOT_READY: %v %d %s", err, r.StatusCode(), r.Body)
 	}
 
@@ -453,5 +479,55 @@ tls: { mode: selfsigned, names: ["127.0.0.1"] }
 	}
 	if r, err := cl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "r-fail", Domain: "r-fail.fail.test"}); err != nil || r.StatusCode() != http.StatusConflict || r.JSON409 == nil || r.JSON409.Error.Code != "DOMAIN_NOT_READY" {
 		t.Fatalf("relay on failed domain should fail with 409 DOMAIN_NOT_READY: %v %d %s", err, r.StatusCode(), r.Body)
+	}
+}
+
+func TestRegistrableRootDomainAndCanonicalization(t *testing.T) {
+	good := map[string]string{
+		"cs.ac.cn":                "cs.ac.cn",
+		"nj.cs.ac.cn":             "cs.ac.cn",
+		"relay.nj.cs.ac.cn":       "cs.ac.cn",
+		"relay-cn.byted.cs.ac.cn": "cs.ac.cn",
+		"agent.ucas.cs.ac.cn":     "cs.ac.cn",
+		"example.com":             "example.com",
+		"sub.example.com":         "example.com",
+		"agentsrv.test":           "agentsrv.test",
+	}
+	for in, want := range good {
+		got, err := RegistrableDomain(in)
+		if err != nil || got != want {
+			t.Errorf("RegistrableDomain(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	for _, root := range []string{"cs.ac.cn", "example.com", "agentsrv.test"} {
+		if got, err := ValidateRootDomain(root); err != nil || got != root {
+			t.Errorf("ValidateRootDomain(%q) = (%q, %v), want (%q, nil)", root, got, err, root)
+		}
+	}
+	for _, nonRoot := range []string{"nj.cs.ac.cn", "bj.cs.ac.cn", "agent.ucas.cs.ac.cn", "ac.cn", "com", "bad_domain"} {
+		if got, err := ValidateRootDomain(nonRoot); err == nil {
+			t.Errorf("ValidateRootDomain(%q) = %q, want error", nonRoot, got)
+		}
+	}
+
+	// Legacy persisted subdomain rows collapse into a single canonical eTLD+1 row
+	// while keeping the default workspace_domain suffix.
+	stReady := adminapi.DomainStatusReady
+	dpID := "11111111-1111-4111-8111-111111111111"
+	ciID := "22222222-2222-4222-8222-222222222222"
+	legacy := []adminapi.InstanceDomain{
+		{Id: ptr("a"), Domain: "agent.ucas.cs.ac.cn", Name: "agent.ucas.cs.ac.cn", Default: true, Status: &stReady, DnsProviderId: &dpID, CertificateIssuerId: &ciID},
+		{Id: ptr("b"), Domain: "nj.cs.ac.cn", Name: "nj.cs.ac.cn", Default: false, Status: &stReady, DnsProviderId: &dpID, CertificateIssuerId: &ciID},
+		{Id: ptr("c"), Domain: "bj.cs.ac.cn", Name: "bj.cs.ac.cn", Default: false, Status: &stReady, DnsProviderId: &dpID, CertificateIssuerId: &ciID},
+	}
+	got := canonicalizeInstanceDomains(legacy)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 canonical domain, got %d: %+v", len(got), got)
+	}
+	if got[0].Domain != "cs.ac.cn" || !got[0].Default {
+		t.Fatalf("unexpected canonical domain: %+v", got[0])
+	}
+	if got[0].WorkspaceDomain == nil || *got[0].WorkspaceDomain != "agent.ucas.cs.ac.cn" {
+		t.Fatalf("expected workspace_domain=agent.ucas.cs.ac.cn, got %+v", got[0].WorkspaceDomain)
 	}
 }

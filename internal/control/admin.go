@@ -702,11 +702,36 @@ func mustWorkspaces(w []store.Workspace, err error) []store.Workspace {
 	}
 	return w
 }
+func (a *Admin) workspaceParentDomain(d adminapi.InstanceDomain) string {
+	if d.WorkspaceDomain != nil {
+		if ws := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*d.WorkspaceDomain), ".")); ws != "" {
+			return ws
+		}
+	}
+	if a.Domain != "" && inZone(a.Domain, d.Domain) {
+		return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(a.Domain), "."))
+	}
+	return d.Domain
+}
+
 func (a *Admin) apiWorkspace(ctx context.Context, ws store.Workspace) adminapi.Workspace {
 	nodes, _ := a.C.st.ListNodes(ctx, ws.Name)
 	members, _ := a.C.st.ListWorkspaceMembers(ctx, ws.Name)
 	base := ws.BaseDomain
-	out := adminapi.Workspace{Id: idFor("workspace", ws.Name), Name: ws.Name, DomainId: idFor("domain", strings.TrimSuffix(strings.TrimPrefix(base, ws.Name+"."), ".")), BaseDomain: base, PublicKey: identity.EncodeKey(ws.PublicKey), Status: adminapi.WorkspaceStatus("active"), Members: ptr(len(members)), Nodes: ptr(len(nodes)), NodesOnline: ptr(a.C.OnlineCount(ws.Name)), RoutesVersion: ptr(int(ws.RoutesVersion)), DirectoryVersion: ptr(int(ws.DirectoryVersion)), CreatedAt: ws.CreatedAt}
+	domParent := strings.TrimSuffix(strings.TrimPrefix(base, ws.Name+"."), ".")
+	domainID := idFor("domain", domParent)
+	if root, err := RegistrableDomain(base); err == nil {
+		domainID = idFor("domain", root)
+		if domains, _, _, _ := a.instanceCollections(ctx); len(domains) > 0 {
+			for _, d := range domains {
+				if d.Domain == root && d.Id != nil {
+					domainID = *d.Id
+					break
+				}
+			}
+		}
+	}
+	out := adminapi.Workspace{Id: idFor("workspace", ws.Name), Name: ws.Name, DomainId: domainID, BaseDomain: base, PublicKey: identity.EncodeKey(ws.PublicKey), Status: adminapi.WorkspaceStatus("active"), Members: ptr(len(members)), Nodes: ptr(len(nodes)), NodesOnline: ptr(a.C.OnlineCount(ws.Name)), RoutesVersion: ptr(int(ws.RoutesVersion)), DirectoryVersion: ptr(int(ws.DirectoryVersion)), CreatedAt: ws.CreatedAt}
 	out.BaseDomain = ws.BaseDomain
 	out.Relay = ws.Relay
 	cert := a.compatCert(ctx, ws)
@@ -747,14 +772,14 @@ func (a *Admin) CreateWorkspace(ctx context.Context, req adminapi.CreateWorkspac
 	if domains, _, _, _ := a.instanceCollections(ctx); len(domains) > 0 {
 		for _, d := range domains {
 			if d.Default {
-				domain = d.Domain
+				domain = a.workspaceParentDomain(d)
 				break
 			}
 		}
 	}
 	if req.Body.DomainId != nil {
 		if d, ok := a.domainByID(ctx, *req.Body.DomainId); ok {
-			domain = d.Domain
+			domain = a.workspaceParentDomain(d)
 		} else {
 			return adminapi.CreateWorkspace400JSONResponse{BadRequestJSONResponse: badRequest("unknown domain")}, nil
 		}
@@ -945,7 +970,14 @@ func (a *Admin) rawInstanceCollections(ctx context.Context) ([]adminapi.Instance
 			issuers = append(issuers, adminapi.CertificateIssuer{Id: ptr(idFor("issuer", name)), Name: name, Kind: kind, Directory: directory, Status: ptr(adminapi.CertificateIssuerStatusReady), AccountStatus: ptr(adminapi.IssuerAccountStatus("not_created"))})
 		}
 		if len(a.Config.DNSProviders) > 0 && a.Domain != "" {
-			domains = append(domains, adminapi.InstanceDomain{Id: ptr(idFor("domain", a.Domain)), Domain: a.Domain, Name: a.Domain, Default: true, Status: ptr(adminapi.DomainStatusReady)})
+			rootDom := strings.ToLower(strings.TrimSuffix(a.Domain, "."))
+			var wsDom *string
+			if r, err := RegistrableDomain(rootDom); err == nil && r != rootDom {
+				ws := rootDom
+				wsDom = &ws
+				rootDom = r
+			}
+			domains = append(domains, adminapi.InstanceDomain{Id: ptr(idFor("domain", rootDom)), Domain: rootDom, Name: rootDom, WorkspaceDomain: wsDom, Default: true, Status: ptr(adminapi.DomainStatusReady)})
 		}
 		if a.Config.OIDC.Enabled {
 			name := "oidc"
@@ -998,9 +1030,9 @@ func (a *Admin) instanceCollections(ctx context.Context) ([]adminapi.InstanceDom
 func decodeDomains(b []byte, def []adminapi.InstanceDomain) []adminapi.InstanceDomain {
 	var v []adminapi.InstanceDomain
 	if len(b) > 0 && json.Unmarshal(b, &v) == nil && len(v) > 0 {
-		return v
+		return canonicalizeInstanceDomains(v)
 	}
-	return def
+	return canonicalizeInstanceDomains(def)
 }
 func decodeDNSProviders(b []byte, def []adminapi.DNSProvider) []adminapi.DNSProvider {
 	var v []adminapi.DNSProvider
@@ -1107,14 +1139,22 @@ func (a *Admin) ListInstanceDomains(ctx context.Context, _ adminapi.ListInstance
 	return adminapi.ListInstanceDomains200JSONResponse(d), nil
 }
 func (a *Admin) CreateInstanceDomain(ctx context.Context, req adminapi.CreateInstanceDomainRequestObject) (adminapi.CreateInstanceDomainResponseObject, error) {
-	if req.Body == nil || !identity.ValidDomain(req.Body.Domain) {
+	if req.Body == nil {
 		return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("invalid domain")}, nil
+	}
+	domName, err := ValidateRootDomain(req.Body.Domain)
+	if err != nil {
+		return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
+	}
+	wsDomain, err := validateWorkspaceDomain(domName, req.Body.WorkspaceDomain)
+	if err != nil {
+		return adminapi.CreateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
 	var (
 		created adminapi.InstanceDomain
 		errResp adminapi.CreateInstanceDomainResponseObject
 	)
-	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+	err = a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
 		if req.Body.DnsProviderId != nil {
 			found := false
 			for _, p := range *dns {
@@ -1141,14 +1181,13 @@ func (a *Admin) CreateInstanceDomain(ctx context.Context, req adminapi.CreateIns
 				return errAbortMutation
 			}
 		}
-		domName := strings.ToLower(strings.TrimSuffix(req.Body.Domain, "."))
 		for _, v := range *d {
 			if v.Domain == domName {
 				errResp = adminapi.CreateInstanceDomain409JSONResponse{ConflictJSONResponse: conflictErr("CONFLICT", "domain already exists")}
 				return errAbortMutation
 			}
 		}
-		v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: domName, Name: domName, Default: req.Body.Default, Status: ptr(adminapi.DomainStatusPending), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
+		v := adminapi.InstanceDomain{Id: ptr(uuid.NewString()), Domain: domName, Name: domName, WorkspaceDomain: wsDomain, Default: req.Body.Default, Status: ptr(adminapi.DomainStatusPending), DnsProviderId: req.Body.DnsProviderId, CertificateIssuerId: req.Body.CertificateIssuerId}
 		if v.Default {
 			for i := range *d {
 				(*d)[i].Default = false
@@ -1175,18 +1214,32 @@ func (a *Admin) GetInstanceDomain(ctx context.Context, req adminapi.GetInstanceD
 	return adminapi.GetInstanceDomain200JSONResponse(d), nil
 }
 func (a *Admin) UpdateInstanceDomain(ctx context.Context, req adminapi.UpdateInstanceDomainRequestObject) (adminapi.UpdateInstanceDomainResponseObject, error) {
-	if req.Body == nil || !identity.ValidDomain(req.Body.Domain) {
+	if req.Body == nil {
 		return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("invalid domain")}, nil
+	}
+	domName, err := ValidateRootDomain(req.Body.Domain)
+	if err != nil {
+		return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
+	}
+	wsDomain, err := validateWorkspaceDomain(domName, req.Body.WorkspaceDomain)
+	if err != nil {
+		return adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest(err.Error())}, nil
 	}
 	var (
 		updated adminapi.InstanceDomain
 		errResp adminapi.UpdateInstanceDomainResponseObject
 	)
-	err := a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
+	err = a.mutateCollections(ctx, func(d *[]adminapi.InstanceDomain, dns *[]adminapi.DNSProvider, ci *[]adminapi.CertificateIssuer) error {
 		i, ok := findDomain(*d, req.DomainId)
 		if !ok {
 			errResp = adminapi.UpdateInstanceDomain404JSONResponse{NotFoundJSONResponse: notFoundErr("domain")}
 			return errAbortMutation
+		}
+		for j, v := range *d {
+			if j != i && v.Domain == domName {
+				errResp = adminapi.UpdateInstanceDomain400JSONResponse{BadRequestJSONResponse: badRequest("domain already exists")}
+				return errAbortMutation
+			}
 		}
 		if req.Body.DnsProviderId != nil {
 			found := false
@@ -1214,8 +1267,9 @@ func (a *Admin) UpdateInstanceDomain(ctx context.Context, req adminapi.UpdateIns
 				return errAbortMutation
 			}
 		}
-		(*d)[i].Domain = strings.ToLower(strings.TrimSuffix(req.Body.Domain, "."))
-		(*d)[i].Name = (*d)[i].Domain
+		(*d)[i].Domain = domName
+		(*d)[i].Name = domName
+		(*d)[i].WorkspaceDomain = wsDomain
 		(*d)[i].Default = req.Body.Default
 		(*d)[i].DnsProviderId = req.Body.DnsProviderId
 		(*d)[i].CertificateIssuerId = req.Body.CertificateIssuerId

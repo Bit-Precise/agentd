@@ -36,11 +36,16 @@ export const meta: Meta = {
             "domain": {
               "type": "string",
               "format": "hostname",
-              "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+              "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+            },
+            "workspace_domain": {
+              "type": "string",
+              "format": "hostname",
+              "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
             },
             "default": {
               "type": "boolean",
-              "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+              "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
             },
             "status": {
               "type": "string",
@@ -103,7 +108,13 @@ export const meta: Meta = {
         "properties": {
           "domain": {
             "type": "string",
-            "format": "hostname"
+            "format": "hostname",
+            "description": "可注册根域名（eTLD+1，如 cs.ac.cn）。不允许将子域名作为独立 domain 注册。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 父域名后缀（如 agent.ucas.cs.ac.cn），必须位于 domain 之下。"
           },
           "default": {
             "type": "boolean"
@@ -145,11 +156,16 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+            "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
           },
           "default": {
             "type": "boolean",
-            "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+            "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
           },
           "status": {
             "type": "string",
@@ -224,11 +240,16 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+            "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
           },
           "default": {
             "type": "boolean",
-            "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+            "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
           },
           "status": {
             "type": "string",
@@ -292,7 +313,13 @@ export const meta: Meta = {
         "properties": {
           "domain": {
             "type": "string",
-            "format": "hostname"
+            "format": "hostname",
+            "description": "可注册根域名（eTLD+1，如 cs.ac.cn）。不允许将子域名作为独立 domain 注册。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 父域名后缀（如 agent.ucas.cs.ac.cn），必须位于 domain 之下。"
           },
           "default": {
             "type": "boolean"
@@ -334,11 +361,16 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+            "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
           },
           "default": {
             "type": "boolean",
-            "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+            "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
           },
           "status": {
             "type": "string",
@@ -3016,11 +3048,16 @@ export const meta: Meta = {
                 "domain": {
                   "type": "string",
                   "format": "hostname",
-                  "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+                  "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+                },
+                "workspace_domain": {
+                  "type": "string",
+                  "format": "hostname",
+                  "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
                 },
                 "default": {
                   "type": "boolean",
-                  "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+                  "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
                 },
                 "status": {
                   "type": "string",
@@ -4660,11 +4697,16 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+            "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
           },
           "default": {
             "type": "boolean",
-            "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+            "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
           },
           "status": {
             "type": "string",
@@ -5344,11 +5386,16 @@ export const meta: Meta = {
           "domain": {
             "type": "string",
             "format": "hostname",
-            "description": "instance 管理的域名或域名后缀，统一小写且不带末尾点。"
+            "description": "instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。"
+          },
+          "workspace_domain": {
+            "type": "string",
+            "format": "hostname",
+            "description": "可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。"
           },
           "default": {
             "type": "boolean",
-            "description": "是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。"
+            "description": "是否作为 workspace 未指定 base_domain 时的默认域；最多一个。"
           },
           "status": {
             "type": "string",

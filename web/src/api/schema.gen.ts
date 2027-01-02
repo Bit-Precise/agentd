@@ -767,10 +767,15 @@ export interface components {
             readonly id: components["schemas"]["Uuid"];
             /**
              * Format: hostname
-             * @description instance 管理的域名或域名后缀，统一小写且不带末尾点。
+             * @description instance 托管的可注册根域名（eTLD+1，如 cs.ac.cn、example.com），统一小写且不带末尾点；其下所有子域名（如 nj.cs.ac.cn、bj.cs.ac.cn、agent.ucas.cs.ac.cn）均自动归属该根域。
              */
             domain: string;
-            /** @description 是否作为 workspace 未指定 base_domain 时的默认父域名；最多一个。 */
+            /**
+             * Format: hostname
+             * @description 可选的 workspace 默认父域名后缀（必须等于 domain 或属于 domain 的子域名，如 agent.ucas.cs.ac.cn）；留空时若服务主域位于 domain 下则默认用服务主域，否则直接用 domain。
+             */
+            workspace_domain?: string;
+            /** @description 是否作为 workspace 未指定 base_domain 时的默认域；最多一个。 */
             default: boolean;
             /** @description agentserver 对该域名配置和证书/DNS 准备情况的状态。 */
             readonly status?: components["schemas"]["DomainStatus"];
@@ -858,8 +863,16 @@ export interface components {
             readonly status?: components["schemas"]["AuthProviderStatus"];
         };
         InstanceDomainWrite: {
-            /** Format: hostname */
+            /**
+             * Format: hostname
+             * @description 可注册根域名（eTLD+1，如 cs.ac.cn）。不允许将子域名作为独立 domain 注册。
+             */
             domain: string;
+            /**
+             * Format: hostname
+             * @description 可选的 workspace 父域名后缀（如 agent.ucas.cs.ac.cn），必须位于 domain 之下。
+             */
+            workspace_domain?: string;
             default: boolean;
             dns_provider_id?: components["schemas"]["Uuid"];
             certificate_issuer_id?: components["schemas"]["Uuid"];
