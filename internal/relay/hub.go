@@ -398,6 +398,9 @@ func (h *Hub) deliverFromEdge(st *session.Stream, ep *pb.EdgePeerInfo) {
 		return
 	}
 	st.SetReadDeadline(time.Time{})
+	if so.Relay != nil && len(so.Relay.TraceId) > 0 {
+		trace = so.Relay.TraceId
+	}
 	var body pb.OpenBody
 	if so.Open == nil || proto.Unmarshal(so.Open.Body, &body) != nil || body.Kind != pb.Kind_KIND_TCP || body.Tcp == nil || body.Tcp.Proto != pb.Proto_PROTO_HTTP {
 		stream.Fail(st, pb.Status_BAD_REQUEST, "edge may only open HTTP service streams", trace)
@@ -419,12 +422,67 @@ func (h *Hub) deliverFromEdge(st *session.Stream, ep *pb.EdgePeerInfo) {
 		stream.Fail(st, pb.Status_REPLAY, "edge open replay", trace)
 		return
 	}
+	// If agentedge attached a bounded multi-hop relay_path (e.g. edge ->
+	// public transit relay -> private NAT relay -> service node), forward
+	// statelessly to the next peer hop.
+	nextHop, transit, ok := h.validateTransitHop(so.GetRelay(), "", st, trace)
+	if !ok {
+		return
+	}
+	if transit {
+		so.Relay.HopIndex++
+		h.forwardTransitHop(st, nextHop, &so, trace)
+		return
+	}
+
 	target := h.session(body.To)
 	if target == nil {
 		stream.Reject(st, &pb.Ack{Status: pb.Status_TARGET_OFFLINE, Message: "service node not connected to this relay", TraceId: trace})
 		return
 	}
 	h.spliceToLocal(st, target, &so, trace, target.name)
+}
+
+// validateTransitHop validates a source-routed RelayInfo.RelayPath if present.
+// Returns (nextHop, transit, ok):
+//   - ok == false: validation failed (a Fail frame has been sent on st).
+//   - ok == true, transit == true: this relay is an intermediate hop; forward to nextHop.
+//   - ok == true, transit == false: this relay is the final hop (or no relay_path set).
+func (h *Hub) validateTransitHop(ri *pb.RelayInfo, prevRelay string, st *session.Stream, trace []byte) (nextHop string, transit bool, ok bool) {
+	relayPath := ri.GetRelayPath()
+	if len(relayPath) == 0 {
+		return "", false, true
+	}
+	maxHops := MaxRelayHops
+	if maxHops <= 0 {
+		maxHops = 3
+	}
+	if len(relayPath) > maxHops {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path exceeds max_hops", trace)
+		return "", false, false
+	}
+	hopIdx := int(ri.GetHopIndex())
+	if hopIdx < 0 || hopIdx >= len(relayPath) || relayPath[hopIdx] != h.name {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path hop mismatch at "+h.name, trace)
+		return "", false, false
+	}
+	seen := make(map[string]bool, len(relayPath))
+	for _, hop := range relayPath {
+		if hop == "" || seen[hop] {
+			stream.Fail(st, pb.Status_BAD_REQUEST, "loop detected in relay_path", trace)
+			return "", false, false
+		}
+		seen[hop] = true
+	}
+	if hopIdx+1 < len(relayPath) {
+		next := relayPath[hopIdx+1]
+		if prevRelay != "" && next == prevRelay {
+			stream.Fail(st, pb.Status_BAD_REQUEST, "hairpin loop back to previous relay", trace)
+			return "", false, false
+		}
+		return next, true, true
+	}
+	return "", false, true
 }
 
 // servePeerMux registers an accepted or dialed SESSION_RELAY_PEER session so
@@ -518,10 +576,18 @@ func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
 		stream.Fail(st, pb.Status_BAD_REQUEST, "invalid peer StreamOpen", trace)
 		return
 	}
-	// Verify body.To belongs to a trusted relay:
-	//   - 1-hop legacy / direct: body.To == immediate sender rp.PublicKey
-	//   - multi-hop source route: body.To == origin relay in trusted roster
-	originTrusted := bytes.Equal(body.To, rp.PublicKey)
+	// Verify stream origin & next-hop trust:
+	//   - Node stream (1-hop or multi-hop): body.To is rp.PublicKey or another trusted relay key.
+	//   - Edge-originated HTTP service stream transiting via relay_path:
+	//     body.From is a trusted agentedge key, kind is TCP/HTTP, and body.To == targetKey.
+	targetKey := so.GetRelay().GetTarget()
+	if len(targetKey) == 0 {
+		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream missing target key", trace)
+		return
+	}
+	_, fromTrustedEdge := h.isTrustedEdge(body.From)
+	edgeTransit := fromTrustedEdge && body.Kind == pb.Kind_KIND_TCP && body.Tcp != nil && body.Tcp.Proto == pb.Proto_PROTO_HTTP && bytes.Equal(body.To, targetKey)
+	originTrusted := edgeTransit || bytes.Equal(body.To, rp.PublicKey)
 	if !originTrusted {
 		_, originTrusted = h.isTrustedPeerRelay(body.To)
 	}
@@ -541,48 +607,16 @@ func (h *Hub) deliverFromPeer(st *session.Stream, rp *pb.RelayPeerInfo) {
 		stream.Fail(st, pb.Status_REPLAY, "peer stream replay", trace)
 		return
 	}
-	targetKey := so.GetRelay().GetTarget()
-	if len(targetKey) == 0 {
-		stream.Fail(st, pb.Status_BAD_REQUEST, "peer stream missing target key", trace)
-		return
-	}
 
 	// Check explicit source-routed multi-hop path if present.
-	relayPath := so.GetRelay().GetRelayPath()
-	hopIdx := int(so.GetRelay().GetHopIndex())
-	if len(relayPath) > 0 {
-		maxHops := MaxRelayHops
-		if maxHops <= 0 {
-			maxHops = 3
-		}
-		if len(relayPath) > maxHops {
-			stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path exceeds max_hops", trace)
-			return
-		}
-		if hopIdx < 0 || hopIdx >= len(relayPath) || relayPath[hopIdx] != h.name {
-			stream.Fail(st, pb.Status_BAD_REQUEST, "relay_path hop mismatch at "+h.name, trace)
-			return
-		}
-		// Enforce loop-free path (no duplicate relay names).
-		seen := make(map[string]bool, len(relayPath))
-		for _, hop := range relayPath {
-			if hop == "" || seen[hop] {
-				stream.Fail(st, pb.Status_BAD_REQUEST, "loop detected in relay_path", trace)
-				return
-			}
-			seen[hop] = true
-		}
-		// Intermediate transit hop: forward statelessly to relayPath[hopIdx+1].
-		if hopIdx+1 < len(relayPath) {
-			nextHop := relayPath[hopIdx+1]
-			if nextHop == rp.Name {
-				stream.Fail(st, pb.Status_BAD_REQUEST, "hairpin loop back to previous relay", trace)
-				return
-			}
-			so.Relay.HopIndex = uint32(hopIdx + 1)
-			h.forwardTransitHop(st, nextHop, &so, trace)
-			return
-		}
+	nextHop, transit, ok := h.validateTransitHop(so.GetRelay(), rp.Name, st, trace)
+	if !ok {
+		return
+	}
+	if transit {
+		so.Relay.HopIndex++
+		h.forwardTransitHop(st, nextHop, &so, trace)
+		return
 	}
 
 	// Final hop: deliver to local target node.
@@ -715,6 +749,9 @@ func (h *Hub) tunnelMemberHTTP(st *session.Stream, ns *nodeSession, fqdn string)
 	addr := strings.TrimPrefix(ep.InternalUrl, "tls://")
 	addr = strings.TrimPrefix(addr, "https://")
 	addr = strings.TrimPrefix(addr, "tcp://")
+	if host, _, serr := net.SplitHostPort(addr); serr == nil && host != "" && net.ParseIP(host) == nil {
+		tlsCfg.ServerName = host
+	}
 	var raw net.Conn
 	if h.dialOpts.NetDial != nil {
 		raw, err = h.dialOpts.NetDial(ctx, "tcp", addr)

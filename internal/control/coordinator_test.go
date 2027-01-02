@@ -56,7 +56,7 @@ func setup(t *testing.T) *fixture {
 		k, _ := identity.GenerateKey()
 		tok := "tok-" + name
 		st.CreateJoinToken(ctx, store.JoinToken{ID: name, Workspace: "home", Hash: store.HashToken(tok), Name: name, Roles: roles, ExpiresAt: time.Now().Add(time.Hour)})
-		a := c.Lookup(ctx, "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Join{Join: &pb.JoinLookup{Identity: identity.Public(k), Token: tok, Workspace: "home.example.com"}}})
+		a := c.Lookup(ctx, "relay", "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Join{Join: &pb.JoinLookup{Identity: identity.Public(k), Token: tok, Workspace: "home.example.com"}}})
 		if a.Status != pb.Status_OK {
 			t.Fatalf("join %s: %v %s", name, a.Status, a.Message)
 		}
@@ -71,12 +71,12 @@ func (f *fixture) stream(t *testing.T, from string, q *pb.StreamLookup) *pb.Rela
 	if from != "" {
 		q.From = f.keys[from]
 	}
-	return f.c.Lookup(context.Background(), f.relay, &pb.RelayLookup{Query: &pb.RelayLookup_Stream{Stream: q}})
+	return f.c.Lookup(context.Background(), "relay", f.relay, &pb.RelayLookup{Query: &pb.RelayLookup_Stream{Stream: q}})
 }
 
 func TestJoinWelcomeIsSignedForTheNode(t *testing.T) {
 	f := setup(t)
-	a := f.c.Lookup(context.Background(), "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: f.keys["laptop"]}}})
+	a := f.c.Lookup(context.Background(), "relay", "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: f.keys["laptop"]}}})
 	if a.Status != pb.Status_OK {
 		t.Fatalf("node lookup: %v", a.Status)
 	}
@@ -98,12 +98,12 @@ func TestJoinWelcomeIsSignedForTheNode(t *testing.T) {
 
 func TestRelayPoolAndUnknownKey(t *testing.T) {
 	f := setup(t)
-	a := f.c.Lookup(context.Background(), "relay-sg", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: f.keys["laptop"]}}})
+	a := f.c.Lookup(context.Background(), "relay", "relay-sg", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: f.keys["laptop"]}}})
 	if a.Status != pb.Status_OK || a.GetNode() == nil {
 		t.Fatalf("relay pool lookup: %v", a)
 	}
 	stranger, _ := identity.GenerateKey()
-	a = f.c.Lookup(context.Background(), "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: identity.Public(stranger)}}})
+	a = f.c.Lookup(context.Background(), "relay", "relay-hk", &pb.RelayLookup{Query: &pb.RelayLookup_Node{Node: &pb.NodeLookup{Identity: identity.Public(stranger)}}})
 	if a.Status != pb.Status_NOT_A_MEMBER {
 		t.Fatalf("stranger: %v", a.Status)
 	}

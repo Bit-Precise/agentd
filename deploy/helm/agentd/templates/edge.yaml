@@ -2,6 +2,7 @@
 {{- $full := include "agentd.fullname" . -}}
 {{- $e := .Values.edge -}}
 {{- $name := printf "%s-edge" $full -}}
+{{- $internalURL := default (printf "%s.%s.svc:%v" $name .Release.Namespace $e.service.memberPort) $e.internalUrl -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -14,7 +15,7 @@ data:
     kind: AgentedgeConfiguration
     listen_https: ":8443"
     listen_member_internal: ":8444"
-    internal_url: {{ printf "%s.%s.svc:%v" $name .Release.Namespace $e.service.memberPort | quote }}
+    internal_url: {{ $internalURL | quote }}
     listen_ops: ":9090"
     control:
       grpc_addr: {{ printf "%s:%v" (include "agentd.serverHost" .) .Values.agentserver.service.relayPort | quote }}
@@ -111,5 +112,28 @@ spec:
     - backendRefs:
         - name: {{ $name }}
           port: {{ $e.service.httpsPort }}
+{{- end }}
+{{- if and $e.memberTLSRoute $e.memberTLSRoute.enabled }}
+{{- if not $e.memberTLSRoute.hostnames }}{{ fail "edge.memberTLSRoute.hostnames must contain at least one hostname" }}{{ end }}
+{{- if not $e.memberTLSRoute.parentRefs }}{{ fail "edge.memberTLSRoute.parentRefs must contain a Gateway reference" }}{{ end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: {{ $name }}-member
+  labels:
+    {{- include "agentd.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agentedge
+    {{- with $e.memberTLSRoute.labels }}{{ toYaml . | nindent 4 }}{{ end }}
+  {{- with $e.memberTLSRoute.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  hostnames: {{ toJson $e.memberTLSRoute.hostnames }}
+  parentRefs: {{ toYaml $e.memberTLSRoute.parentRefs | nindent 4 }}
+  rules:
+    - backendRefs:
+        - name: {{ $name }}
+          port: {{ $e.service.memberPort }}
 {{- end }}
 {{- end }}

@@ -36,6 +36,77 @@ func peerPairKey(a, b string) string {
 	return b + "|" + a
 }
 
+// RecordEdgePeerState persists an edge replica's directly connected relay set
+// and measured RTTs onto its component_leases row so Lookup can compute
+// multi-hop relay_paths when target_relay is behind NAT / private networks.
+func (c *Coordinator) RecordEdgePeerState(ctx context.Context, edgeName string, connected []string, failed []*pb.PeerDialFailure, peerRTTMs map[string]uint32) {
+	if c == nil || c.st == nil || edgeName == "" {
+		return
+	}
+	state := store.RelayPeerState{}
+	seenConn := map[string]bool{}
+	for _, p := range connected {
+		if p == "" || seenConn[p] {
+			continue
+		}
+		seenConn[p] = true
+		state.Connected = append(state.Connected, p)
+	}
+	sort.Strings(state.Connected)
+	if len(peerRTTMs) > 0 {
+		rtts := make(map[string]uint32, len(seenConn))
+		for p, ms := range peerRTTMs {
+			if seenConn[p] && ms > 0 {
+				rtts[p] = ms
+			}
+		}
+		if len(rtts) > 0 {
+			state.RTTMs = rtts
+		}
+	}
+	seenFail := map[string]bool{}
+	for _, f := range failed {
+		if f == nil || f.Peer == "" || seenConn[f.Peer] || seenFail[f.Peer] {
+			continue
+		}
+		seenFail[f.Peer] = true
+		state.Failed = append(state.Failed, store.PeerFailureState{
+			Peer:     f.Peer,
+			Error:    f.Error,
+			FailedAt: int64(f.FailedAt),
+		})
+	}
+	sort.Slice(state.Failed, func(i, j int) bool { return state.Failed[i].Peer < state.Failed[j].Peer })
+	if err := c.st.UpdateComponentPeerState(ctx, "edge", edgeName, state); err != nil {
+		c.log.Debug("update edge peer state", "edge", edgeName, "err", err)
+	}
+}
+
+// ComputeEdgeRelayPath computes the lowest-cost bounded source-routed relay
+// path for an edge replica (which directly connects to edgeState.Connected
+// relays) to reach dstRelay over the live relay peer graph.
+//
+// If the edge has a direct active session to dstRelay and it is lowest cost,
+// returns [dstRelay]. Otherwise returns [entryRelay, ..., dstRelay] (length
+// <= maxHops) where entryRelay is a relay directly connected to the edge.
+func ComputeEdgeRelayPath(edgeState store.RelayPeerState, relayLeases map[string]store.ComponentLease, dstRelay string, maxHops int) []string {
+	if dstRelay == "" || maxHops <= 0 || len(edgeState.Connected) == 0 {
+		return nil
+	}
+	const virtualEdge = "\x00edge"
+	aug := make(map[string]store.ComponentLease, len(relayLeases)+1)
+	for k, v := range relayLeases {
+		aug[k] = v
+	}
+	aug[virtualEdge] = store.ComponentLease{
+		Kind:      "edge",
+		Name:      virtualEdge,
+		Ready:     true,
+		PeerState: edgeState,
+	}
+	return ComputeRelayPath(aug, virtualEdge, dstRelay, maxHops)
+}
+
 // RecordRelayPeerState persists a relay's connected/failed peer snapshot and
 // measured link RTTs onto its component_leases row and immediately schedules
 // reverse PeerDialCommands for any newly reported forward dial failures.

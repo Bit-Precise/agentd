@@ -2,10 +2,13 @@ package sim
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +20,7 @@ import (
 	"agentd/internal/adminapi"
 	"agentd/internal/agent"
 	"agentd/internal/control"
+	"agentd/internal/edge"
 	"agentd/internal/identity"
 	"agentd/internal/pgtest"
 	"agentd/internal/pki"
@@ -588,5 +592,356 @@ tls: { mode: control }
 	out, err := alice.a.Submit(tctx, bobKey, fc("exec_command", `{"cmd":"echo two-hop-segment-routing-ok"}`))
 	if err != nil || out.ExitCode == nil || *out.ExitCode != 0 || !strings.Contains(out.Output, "two-hop-segment-routing-ok") {
 		t.Fatalf("2-hop source-routed task failed: %v %v", err, out)
+	}
+}
+
+// TestEdgeMultiHopHTTPViaTransitRelay verifies that agentedge can serve BOTH
+// public AND member HTTP services hosted on a service node behind a NAT/private
+// relay that agentedge cannot reach directly, by transiting over a reachable
+// public relay using source-routed RelayInfo.RelayPath:
+//
+//	Public Browser -> agentedge -> relay-pub (transit) -> relay-nat -> homepc
+//	laptop@relay-nat -> relay-nat -> agentedge (PQ mTLS w/ SNI) -> relay-pub -> relay-nat -> homepc
+func TestEdgeMultiHopHTTPViaTransitRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	origDialTimeout := relay.PeerDialTimeout
+	origCheckInterval := relay.PeerCheckInterval
+	origFailCooldown := relay.PeerFailCooldown
+	origReconcile := control.PeerMeshReconcileInterval
+	origRevCooldown := control.PeerReverseDialCooldown
+	origEdgeDial := edge.RelayDialTimeout
+	origEdgeCheck := edge.RelayCheckInterval
+	origEdgeCool := edge.RelayFailCooldown
+	relay.PeerDialTimeout = 1 * time.Second
+	relay.PeerCheckInterval = 500 * time.Millisecond
+	relay.PeerFailCooldown = 500 * time.Millisecond
+	control.PeerMeshReconcileInterval = 500 * time.Millisecond
+	control.PeerReverseDialCooldown = 500 * time.Millisecond
+	edge.RelayDialTimeout = 1 * time.Second
+	edge.RelayCheckInterval = 500 * time.Millisecond
+	edge.RelayFailCooldown = 500 * time.Millisecond
+	t.Cleanup(func() {
+		relay.PeerDialTimeout = origDialTimeout
+		relay.PeerCheckInterval = origCheckInterval
+		relay.PeerFailCooldown = origFailCooldown
+		control.PeerMeshReconcileInterval = origReconcile
+		control.PeerReverseDialCooldown = origRevCooldown
+		edge.RelayDialTimeout = origEdgeDial
+		edge.RelayCheckInterval = origEdgeCheck
+		edge.RelayFailCooldown = origEdgeCool
+	})
+
+	t.Setenv("AGENTSERVER_ADMIN_TOKEN", adminToken)
+	t.Setenv("SIM_EDGE_MH_BOOTSTRAP", relayToken)
+	dbURL := pgtest.NewDB(t)
+	st, err := store.Open(ctx, dbURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	cfg, err := control.ParseServerConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentserverConfiguration
+domain: ` + srvDomain + `
+listen: 127.0.0.1:0
+admin_listen: 127.0.0.1:0
+relay_join_token_env: SIM_EDGE_MH_BOOTSTRAP
+dns_providers: { dev: { provider: selfsigned, zones: [` + srvDomain + `] } }
+tls: { mode: selfsigned }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := control.NewServer(ctx, cfg, control.ServerOptions{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvDone := make(chan struct{})
+	go func() { srv.Run(ctx); close(srvDone) }()
+	t.Cleanup(func() { cancel(); <-srvDone })
+
+	roots := pki.Pool(srv.TLS.CAPEM)
+	const (
+		pubHost  = "relay-pub.agentsrv.test"
+		natHost  = "relay-nat.agentsrv.test"
+		edgeHost = "edge.agentsrv.test"
+	)
+
+	var rPub, rNat *relay.Server
+	var ed *edge.Server
+	ctrlDial := func(ctx context.Context, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.GRPCAddr().String())
+	}
+
+	// Public side (relay-pub and agentedge) CANNOT dial relay-nat directly.
+	pubSideDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		var d net.Dialer
+		switch host {
+		case natHost:
+			return nil, errors.New("simulated NAT: relay-nat unreachable from public cluster")
+		case pubHost:
+			return d.DialContext(ctx, network, rPub.Addr().String())
+		case edgeHost:
+			return d.DialContext(ctx, network, ed.MemberAddr().String())
+		default:
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+	// Private side (relay-nat) CAN dial relay-pub AND edge.agentsrv.test:443 (PQ mTLS w/ SNI).
+	natSideDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		var d net.Dialer
+		switch host {
+		case pubHost:
+			return d.DialContext(ctx, network, rPub.Addr().String())
+		case edgeHost:
+			return d.DialContext(ctx, network, ed.MemberAddr().String())
+		default:
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+	nodeDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, _ := net.SplitHostPort(addr)
+		var d net.Dialer
+		switch {
+		case host == pubHost:
+			return d.DialContext(ctx, network, rPub.Addr().String())
+		case host == natHost:
+			return d.DialContext(ctx, network, rNat.Addr().String())
+		case strings.HasSuffix(host, "."+srvDomain) && ed != nil:
+			return d.DialContext(ctx, network, ed.HTTPSAddr().String())
+		default:
+			return d.DialContext(ctx, network, addr)
+		}
+	}
+
+	adminURL := "http://" + srv.AdminAddr().String()
+	adminCl, _ := adminapi.NewClientWithResponses(adminURL+"/api/v1/admin", adminapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		return nil
+	}))
+
+	regPub, err := adminCl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-pub", Domain: pubHost})
+	if err != nil || regPub.JSON201 == nil {
+		t.Fatalf("register relay-pub: %v %s", err, regPub.Body)
+	}
+	regNat, err := adminCl.RegisterRelayWithResponse(ctx, adminapi.RelayCreate{Name: "relay-nat", Domain: natHost})
+	if err != nil || regNat.JSON201 == nil {
+		t.Fatalf("register relay-nat: %v %s", err, regNat.Body)
+	}
+	t.Setenv("SIM_EMH_PUB_TOK", regPub.JSON201.JoinToken)
+	t.Setenv("SIM_EMH_NAT_TOK", regNat.JSON201.JoinToken)
+
+	// Start agentedge advertising edge.agentsrv.test:443 as its internal_url (testing SNI/TLSRoute path too).
+	edCfg, err := edge.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentedgeConfiguration
+name: edge-1
+listen_https: 127.0.0.1:0
+listen_member_internal: 127.0.0.1:0
+internal_url: "` + edgeHost + `:443"
+listen_ops: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, bootstrap_token_env: SIM_EDGE_MH_BOOTSTRAP }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ed, err = edge.NewServer(edCfg, edge.Options{
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		RelayDialOpts: transport.Options{RootCAs: roots, NetDial: pubSideDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edDone := make(chan struct{})
+	go func() { ed.Run(ctx); close(edDone) }()
+	t.Cleanup(func() { cancel(); <-edDone })
+
+	// Start relay-pub and relay-nat.
+	pubCfg, _ := relay.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentrelayConfiguration
+listen: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_EMH_PUB_TOK }
+tls: { mode: control }
+`))
+	pubKey, _ := identity.GenerateKey()
+	rPub, err = relay.NewServer(pubCfg, relay.Options{
+		Key:           pubKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		PeerDialOpts:  transport.Options{RootCAs: roots, NetDial: pubSideDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDone := make(chan struct{})
+	go func() { rPub.Run(ctx); close(pubDone) }()
+	t.Cleanup(func() { cancel(); <-pubDone })
+
+	natCfg, _ := relay.ParseConfig([]byte(`
+apiVersion: agentd/v1
+kind: AgentrelayConfiguration
+listen: 127.0.0.1:0
+control: { grpc_addr: "ctrl.agentsrv.test:8443", server_name: "` + srvDomain + `", auth_mode: mtls, join_token_env: SIM_EMH_NAT_TOK }
+tls: { mode: control }
+`))
+	natKey, _ := identity.GenerateKey()
+	rNat, err = relay.NewServer(natCfg, relay.Options{
+		Key:           natKey,
+		ControlCAPEM:  srv.ControlCAPEM(),
+		ControlDialer: ctrlDial,
+		PeerDialOpts:  transport.Options{RootCAs: roots, NetDial: natSideDial},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	natDone := make(chan struct{})
+	go func() { rNat.Run(ctx); close(natDone) }()
+	t.Cleanup(func() { cancel(); <-natDone })
+
+	wait := func(what string, cond func() bool) {
+		t.Helper()
+		dl := time.Now().Add(15 * time.Second)
+		for time.Now().Before(dl) {
+			if cond() {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+
+	// Wait until edge is connected to relay-pub AND relay-nat reverse-connected to relay-pub,
+	// so ComputeEdgeRelayPath(edge-1 -> relay-nat) == ["relay-pub", "relay-nat"].
+	wait("edge multi-hop path edge-1 -> relay-pub -> relay-nat ready", func() bool {
+		rLeases, err1 := st.ActiveComponentLeases(ctx, "relay")
+		eLeases, err2 := st.ActiveComponentLeases(ctx, "edge")
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		el, ok := eLeases["edge-1"]
+		if !ok {
+			return false
+		}
+		p := control.ComputeEdgeRelayPath(el.PeerState, rLeases, "relay-nat", 3)
+		return slices.Equal(p, []string{"relay-pub", "relay-nat"})
+	})
+
+	wsResp, err := adminCl.CreateWorkspaceWithResponse(ctx, adminapi.WorkspaceCreate{Name: "webws"})
+	if err != nil || wsResp.JSON201 == nil {
+		t.Fatalf("create workspace: %v %s", err, wsResp.Body)
+	}
+	base := wsResp.JSON201.BaseDomain
+	if _, err := adminCl.UpsertWorkspaceMemberWithResponse(ctx, "webws", adminapi.WorkspaceMemberWrite{Subject: "oidc|alice", Role: adminapi.Owner}); err != nil {
+		t.Fatal(err)
+	}
+	userCl, _ := userapi.NewClientWithResponses(adminURL+"/api/v1", userapi.WithRequestEditorFn(func(ctx context.Context, r *http.Request) error {
+		r.Header.Set("Authorization", "Bearer oidc|alice")
+		return nil
+	}))
+
+	// Local HTTP backend on homepc@relay-nat.
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "edge-multihop-ok host=%s peer=%s", r.Host, r.Header.Get("X-Agentd-Peer"))
+	}))
+	defer app.Close()
+	appPort := app.Listener.Addr().(*net.TCPAddr).Port
+
+	joinNode := func(name, relayURL, rolesYAML string) *node {
+		t.Helper()
+		tk, err := userCl.CreateMyTokenWithResponse(ctx, "webws", userapi.CreateMyTokenJSONRequestBody{Name: &name})
+		if err != nil || tk.JSON201 == nil {
+			t.Fatalf("token %s: %v %s", name, err, tk.Body)
+		}
+		dir := filepath.Join(t.TempDir(), name)
+		jctx, jcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer jcancel()
+		if _, err := agent.Join(jctx, dir, adminURL, tk.JSON201.JoinToken, agent.JoinOptions{
+			Relay: relayURL,
+			Dial:  transport.Options{RootCAs: roots, NetDial: nodeDial},
+		}); err != nil {
+			t.Fatalf("join %s: %v", name, err)
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "config.yaml"))
+		head := string(b)[:strings.Index(string(b), "roles:")]
+		cfgText := head + "roles:\n" + rolesYAML + "\nlog:\n  path: \"\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfgText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a, err := agent.New(dir, agent.Options{RootCAs: roots, NetDial: nodeDial, NoLocalAPI: true})
+		if err != nil {
+			t.Fatalf("new agent %s: %v", name, err)
+		}
+		ad := make(chan struct{})
+		go func() { a.Run(ctx); close(ad) }()
+		t.Cleanup(func() { a.Stop(); <-ad })
+		n := &node{name: name, dir: dir, a: a, key: a.PublicKey()}
+		wait(name+" online on "+relayURL, func() bool {
+			ok, rn := srv.Coordinator.NodeOnline(n.key)
+			return ok && strings.Contains(relayURL, rn)
+		})
+		return n
+	}
+
+	socksPort := freePort(t)
+	laptop := joinNode("laptop", "https://"+natHost, fmt.Sprintf(`
+  ingress:
+    enabled: true
+    socks5: { enabled: true, port: %d }
+    fallback: reject
+`, socksPort))
+	_ = joinNode("homepc", "https://"+natHost, fmt.Sprintf(`
+  service:
+    enabled: true
+    servers:
+      - { name: nas, proto: http, target: { host: 127.0.0.1, port: %d } }
+      - { name: pub, proto: http, target: { host: 127.0.0.1, port: %d } }
+    policies:
+      - { public_key: %q, action: allow, service: nas }
+      - { public_key: "*", action: allow, service: pub }
+`, appPort, appPort, key(laptop)))
+
+	wait("services ready", func() bool {
+		for _, sv := range laptop.a.Routes().Services {
+			if sv.FQDN == "nas."+base && sv.State == "ready" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 1. Public browser -> agentedge -> relay-pub (transit) -> relay-nat -> homepc!
+	hc := &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots},
+			DialContext:     nodeDial,
+		},
+		Timeout: 10 * time.Second,
+	}
+	respPub, err := hc.Get("https://pub." + base + "/")
+	if err != nil {
+		t.Fatalf("public multi-hop HTTP failed: %v", err)
+	}
+	bPub, _ := io.ReadAll(respPub.Body)
+	respPub.Body.Close()
+	if respPub.StatusCode != 200 || !strings.Contains(string(bPub), "edge-multihop-ok") {
+		t.Fatalf("public multi-hop HTTP unexpected response: %d %q", respPub.StatusCode, bPub)
+	}
+
+	// 2. Member HTTP: laptop@relay-nat -> relay-nat -> edge.agentsrv.test:443 (PQ mTLS)
+	//    -> relay-pub (transit) -> relay-nat -> homepc!
+	proxy := fmt.Sprintf("127.0.0.1:%d", socksPort)
+	c := socksDial(t, proxy, "nas."+base, 443)
+	defer c.Close()
+	resp, body, err := httpsGet(c, &tls.Config{RootCAs: roots}, "nas."+base, "/")
+	if err != nil || resp.StatusCode != 200 || !strings.Contains(body, "edge-multihop-ok") || !strings.Contains(body, "peer=laptop") {
+		t.Fatalf("member multi-hop HTTP failed: %v %v %q", err, resp, body)
 	}
 }

@@ -79,4 +79,18 @@ func TestComputeRelayPathBoundedDijkstra(t *testing.T) {
 	if got := ComputeRelayPath(detour, "sg", "nj", 3); !slices.Equal(got, []string{"hub", "nj"}) {
 		t.Fatalf("faster 2-hop detour: got %v, want [hub nj]", got)
 	}
+
+	// 7. Edge multi-hop routing: edge can only reach public relay-nj/relay-bj,
+	//    while service node is on private relay-cn (connected to relay-nj & relay-bj).
+	edgeState := store.RelayPeerState{
+		Connected: []string{"relay-nj", "relay-bj"},
+		RTTMs:     map[string]uint32{"relay-nj": 10, "relay-bj": 30},
+	}
+	if got := ComputeEdgeRelayPath(edgeState, leases, "relay-cn", 3); !slices.Equal(got, []string{"relay-nj", "relay-cn"}) {
+		t.Fatalf("edge -> private relay-cn: got %v, want [relay-nj relay-cn]", got)
+	}
+	// Edge direct to relay-nj stays 1-hop.
+	if got := ComputeEdgeRelayPath(edgeState, leases, "relay-nj", 3); !slices.Equal(got, []string{"relay-nj"}) {
+		t.Fatalf("edge -> direct relay-nj: got %v, want [relay-nj]", got)
+	}
 }

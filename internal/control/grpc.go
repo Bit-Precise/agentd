@@ -375,7 +375,7 @@ func (g *ControlGRPC) Lookup(ctx context.Context, req *pb.RelayLookup) (*pb.Rela
 	default:
 		return nil, status.Error(codes.InvalidArgument, "missing lookup query")
 	}
-	return g.C.Lookup(ctx, p.Name, req), nil
+	return g.C.Lookup(ctx, p.Kind, p.Name, req), nil
 }
 
 // ReportNodeMessage forwards node control-stream messages (system:relays ONLY).
@@ -420,11 +420,21 @@ func (g *ControlGRPC) RenewLease(ctx context.Context, req *pb.LeaseRequest) (*pb
 		ready = true
 	}
 	prevReady := false
+	if p.Kind == "edge" {
+		if req.FullSync || len(req.ConnectedPeers) > 0 || len(req.FailedPeers) > 0 || len(req.PeerRttMs) > 0 {
+			g.C.RecordEdgePeerState(ctx, p.Name, req.ConnectedPeers, req.FailedPeers, req.PeerRttMs)
+		}
+	}
 	if p.Kind == "relay" {
 		prevReady = g.C.RelayReady(p.Name)
 	}
 	if err := g.C.st.RenewComponentLease(ctx, p.Kind, p.Name, ttl, ready); err != nil {
 		return nil, status.Errorf(codes.Internal, "renew lease: %v", err)
+	}
+	if p.Kind == "edge" {
+		if req.FullSync || len(req.ConnectedPeers) > 0 || len(req.FailedPeers) > 0 || len(req.PeerRttMs) > 0 {
+			g.C.RecordEdgePeerState(ctx, p.Name, req.ConnectedPeers, req.FailedPeers, req.PeerRttMs)
+		}
 	}
 	if p.Kind == "relay" {
 		_ = g.C.st.TouchRelay(ctx, p.Name)

@@ -17,18 +17,18 @@ func answerErr(st pb.Status, msg string) *pb.RelayAnswer {
 	return &pb.RelayAnswer{Status: st, Message: msg, TtlSeconds: ttlError}
 }
 
-// Lookup answers one RelayLookup from relay.
-func (c *Coordinator) Lookup(ctx context.Context, relay string, q *pb.RelayLookup) *pb.RelayAnswer {
+// Lookup answers one RelayLookup from a relay or edge component.
+func (c *Coordinator) Lookup(ctx context.Context, callerKind, callerName string, q *pb.RelayLookup) *pb.RelayAnswer {
 	var a *pb.RelayAnswer
 	switch x := q.Query.(type) {
 	case *pb.RelayLookup_Node:
-		a = c.lookupNode(ctx, relay, x.Node)
+		a = c.lookupNode(ctx, callerName, x.Node)
 	case *pb.RelayLookup_Join:
-		a = c.join(ctx, relay, x.Join)
+		a = c.join(ctx, callerName, x.Join)
 	case *pb.RelayLookup_Stream:
-		a = c.lookupStream(ctx, relay, x.Stream)
+		a = c.lookupStream(ctx, callerKind, callerName, x.Stream)
 	case *pb.RelayLookup_Cert:
-		a = c.lookupCert(ctx, relay, x.Cert)
+		a = c.lookupCert(ctx, callerName, x.Cert)
 	default:
 		a = answerErr(pb.Status_BAD_REQUEST, "unknown lookup")
 	}
@@ -124,7 +124,7 @@ func serviceName(domain, base string) (string, bool) {
 	return name, true
 }
 
-func (c *Coordinator) lookupStream(ctx context.Context, relay string, q *pb.StreamLookup) *pb.RelayAnswer {
+func (c *Coordinator) lookupStream(ctx context.Context, callerKind, callerName string, q *pb.StreamLookup) *pb.RelayAnswer {
 	ws, err := c.st.GetWorkspaceByDomain(ctx, q.Workspace)
 	if err != nil {
 		return answerErr(pb.Status_BAD_REQUEST, "unknown workspace")
@@ -147,17 +147,18 @@ func (c *Coordinator) lookupStream(ctx context.Context, relay string, q *pb.Stre
 	}
 	switch q.Kind {
 	case pb.Kind_KIND_TCP:
-		return c.lookupTCP(ctx, relay, ws, from, ids, groupNames, q)
+		return c.lookupTCP(ctx, callerKind, callerName, ws, from, ids, groupNames, q)
 	case pb.Kind_KIND_TASK:
-		return c.lookupTask(ctx, relay, ws, from, ids, q)
+		return c.lookupTask(ctx, callerKind, callerName, ws, from, ids, q)
 	}
 	return answerErr(pb.Status_BAD_REQUEST, "unknown stream kind")
 }
 
 // fillTargetRelay populates target_relay metadata AND a bounded source-routed
 // relay_path (via Dijkstra over live peer RTTs) on StreamRoute so source
-// Relays can reach targets over direct 1-hop or bounded multi-hop transit.
-func (c *Coordinator) fillTargetRelay(ctx context.Context, srcRelay string, route *pb.StreamRoute) {
+// Relays AND stateless Edge replicas can reach targets over direct 1-hop or
+// bounded multi-hop transit.
+func (c *Coordinator) fillTargetRelay(ctx context.Context, callerKind, callerName string, route *pb.StreamRoute) {
 	if route == nil || len(route.Target) == 0 {
 		return
 	}
@@ -170,19 +171,35 @@ func (c *Coordinator) fillTargetRelay(ctx context.Context, srcRelay string, rout
 		route.TargetRelayUrl = r.URL
 		route.TargetRelayKey = r.PublicKey
 	}
-	if srcRelay != "" && route.TargetRelay != "" && srcRelay != route.TargetRelay {
-		if leases, err := c.st.ActiveComponentLeases(ctx, "relay"); err == nil {
-			if path := ComputeRelayPath(leases, srcRelay, route.TargetRelay, MaxRelayHops); len(path) > 0 {
-				route.RelayPath = path
+	if route.TargetRelay == "" {
+		return
+	}
+	switch callerKind {
+	case "edge":
+		relayLeases, rerr := c.st.ActiveComponentLeases(ctx, "relay")
+		edgeLeases, eerr := c.st.ActiveComponentLeases(ctx, "edge")
+		if rerr == nil && eerr == nil {
+			if el, ok := edgeLeases[callerName]; ok && len(el.PeerState.Connected) > 0 {
+				if path := ComputeEdgeRelayPath(el.PeerState, relayLeases, route.TargetRelay, MaxRelayHops); len(path) > 0 {
+					route.RelayPath = path
+				}
+			}
+		}
+	default:
+		if callerName != "" && callerName != route.TargetRelay {
+			if leases, err := c.st.ActiveComponentLeases(ctx, "relay"); err == nil {
+				if path := ComputeRelayPath(leases, callerName, route.TargetRelay, MaxRelayHops); len(path) > 0 {
+					route.RelayPath = path
+				}
 			}
 		}
 	}
 }
 
-func (c *Coordinator) lookupTCP(ctx context.Context, srcRelay string, ws store.Workspace, from *store.Node, ids [][]byte, groupNames []string, q *pb.StreamLookup) *pb.RelayAnswer {
+func (c *Coordinator) lookupTCP(ctx context.Context, callerKind, callerName string, ws store.Workspace, from *store.Node, ids [][]byte, groupNames []string, q *pb.StreamLookup) *pb.RelayAnswer {
 	domain := policy.NormalizeDomain(q.Domain)
 	if name, ok := serviceName(domain, ws.BaseDomain); ok {
-		return c.lookupService(ctx, srcRelay, ws, from, ids, name, q)
+		return c.lookupService(ctx, callerKind, callerName, ws, from, ids, name, q)
 	}
 	if from == nil {
 		return answerErr(pb.Status_BAD_REQUEST, "anonymous access only reaches HTTP services")
@@ -218,11 +235,11 @@ func (c *Coordinator) lookupTCP(ctx context.Context, srcRelay string, ws store.W
 		return answerErr(pb.Status_ACL_DENIED, to+": "+d.Reason)
 	}
 	route.TargetKind, route.Target, route.TargetName = pb.StreamRoute_EGRESS, target.PublicKey, target.Name
-	c.fillTargetRelay(ctx, srcRelay, route)
+	c.fillTargetRelay(ctx, callerKind, callerName, route)
 	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 
-func (c *Coordinator) lookupService(ctx context.Context, srcRelay string, ws store.Workspace, from *store.Node, ids [][]byte, name string, q *pb.StreamLookup) *pb.RelayAnswer {
+func (c *Coordinator) lookupService(ctx context.Context, callerKind, callerName string, ws store.Workspace, from *store.Node, ids [][]byte, name string, q *pb.StreamLookup) *pb.RelayAnswer {
 	svcs, err := c.st.ListServices(ctx, ws.Name)
 	if err != nil {
 		return answerErr(pb.Status_SERVER_BUSY, err.Error())
@@ -272,11 +289,11 @@ func (c *Coordinator) lookupService(ctx context.Context, srcRelay string, ws sto
 	if d := policy.Service(pol.Services, ids, name); d.Status != pb.Status_OK {
 		return answerErr(pb.Status_ACL_DENIED, name+": "+d.Reason)
 	}
-	c.fillTargetRelay(ctx, srcRelay, route)
+	c.fillTargetRelay(ctx, callerKind, callerName, route)
 	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 
-func (c *Coordinator) lookupTask(ctx context.Context, srcRelay string, ws store.Workspace, from *store.Node, ids [][]byte, q *pb.StreamLookup) *pb.RelayAnswer {
+func (c *Coordinator) lookupTask(ctx context.Context, callerKind, callerName string, ws store.Workspace, from *store.Node, ids [][]byte, q *pb.StreamLookup) *pb.RelayAnswer {
 	if from == nil {
 		return answerErr(pb.Status_BAD_REQUEST, "tasks need a member requester")
 	}
@@ -298,7 +315,7 @@ func (c *Coordinator) lookupTask(ctx context.Context, srcRelay string, ws store.
 		return answerErr(pb.Status_ACL_DENIED, target.Name+": "+d.Reason)
 	}
 	route := &pb.StreamRoute{TargetKind: pb.StreamRoute_EXECUTOR, Target: target.PublicKey, TargetName: target.Name}
-	c.fillTargetRelay(ctx, srcRelay, route)
+	c.fillTargetRelay(ctx, callerKind, callerName, route)
 	return &pb.RelayAnswer{Status: pb.Status_OK, TtlSeconds: ttlOK, Result: &pb.RelayAnswer_Route{Route: route}}
 }
 

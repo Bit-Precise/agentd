@@ -101,6 +101,10 @@ edge:
   enabled: true
   replicas: 2
   authMode: mtls            # mtls | bearer
+  # Optional explicit internal_url advertised to relays for member HTTP PQ mTLS
+  # (e.g. "edge.agent.example.com:443" when relays run in remote clusters).
+  # Defaults to "<release>-edge.<namespace>.svc:<memberPort>".
+  internalUrl: ""
   service:
     type: ClusterIP
     httpsPort: 443
@@ -110,6 +114,15 @@ edge:
   # Gateway API TLSRoute (Passthrough) for wildcard workspace HTTP services,
   # e.g. hostnames: ["*.*.agent.example.com"].
   tlsRoute:
+    enabled: false
+    hostnames: []
+    parentRefs: []
+    annotations: {}
+    labels: {}
+  # Optional Gateway API TLSRoute (Passthrough) exposing the internal PQ mTLS
+  # member HTTP port (:8444) to remote standalone agentrelay clusters, e.g.
+  # hostnames: ["edge.agent.example.com"].
+  memberTLSRoute:
     enabled: false
     hostnames: []
     parentRefs: []

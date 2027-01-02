@@ -64,11 +64,14 @@ type Server struct {
 	cmu   sync.RWMutex
 	certs map[string]*tls.Certificate // workspace base domain -> wildcard cert
 
-	rmu        sync.RWMutex
-	relays     map[string]*pb.RelayPeerInfo // relay name -> info
-	relayKeys  map[string]*pb.RelayPeerInfo // raw pubkey -> info
-	relayMuxes map[string]*session.Mux      // relay name -> unidirectional SESSION_EDGE mux
-	relayDial  map[string]chan struct{}
+	rmu           sync.RWMutex
+	relays        map[string]*pb.RelayPeerInfo // relay name -> info
+	relayKeys     map[string]*pb.RelayPeerInfo // raw pubkey -> info
+	relayMuxes    map[string]*session.Mux      // relay name -> unidirectional SESSION_EDGE mux
+	relayRTTMs    map[string]uint32            // relay name -> measured yamux RTT (ms)
+	relayFailures map[string]relayFailure
+	relayDial     map[string]chan struct{}
+	meshWake      chan struct{}
 
 	cache *routeCache
 	tmu   sync.Mutex
@@ -125,19 +128,22 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 	}
 
 	s := &Server{
-		Config:     cfg,
-		Key:        key,
-		pub:        identity.Public(key),
-		log:        lg,
-		dialOpt:    relayDial,
-		chanLn:     newChanListener(),
-		certs:      map[string]*tls.Certificate{},
-		relays:     map[string]*pb.RelayPeerInfo{},
-		relayKeys:  map[string]*pb.RelayPeerInfo{},
-		relayMuxes: map[string]*session.Mux{},
-		relayDial:  map[string]chan struct{}{},
-		cache:      newRouteCache(cfg.Cache.MaxEntries),
-		pools:      map[string]*poolEntry{},
+		Config:        cfg,
+		Key:           key,
+		pub:           identity.Public(key),
+		log:           lg,
+		dialOpt:       relayDial,
+		chanLn:        newChanListener(),
+		certs:         map[string]*tls.Certificate{},
+		relays:        map[string]*pb.RelayPeerInfo{},
+		relayKeys:     map[string]*pb.RelayPeerInfo{},
+		relayMuxes:    map[string]*session.Mux{},
+		relayRTTMs:    map[string]uint32{},
+		relayFailures: map[string]relayFailure{},
+		relayDial:     map[string]chan struct{}{},
+		meshWake:      make(chan struct{}, 1),
+		cache:         newRouteCache(cfg.Cache.MaxEntries),
+		pools:         map[string]*poolEntry{},
 	}
 
 	var err error
@@ -185,6 +191,7 @@ func NewServer(cfg *Config, o Options) (*Server, error) {
 		Logger:         lg,
 	})
 	s.Client.OnWatchEvent = s.handleWatchEvent
+	s.Client.PeerStatus = s.PeerStatus
 
 	s.httpS = &http.Server{
 		Handler:           s,
@@ -279,14 +286,35 @@ func (s *Server) applyRoster(r *pb.RosterUpdate) {
 	if r == nil {
 		return
 	}
+	var toClose []*session.Mux
 	s.rmu.Lock()
 	s.relays = map[string]*pb.RelayPeerInfo{}
 	s.relayKeys = map[string]*pb.RelayPeerInfo{}
+	active := make(map[string]*pb.RelayPeerInfo, len(r.Relays))
 	for _, rp := range r.Relays {
 		s.relays[rp.Name] = rp
 		s.relayKeys[string(rp.PublicKey)] = rp
+		active[rp.Name] = rp
+	}
+	for name, m := range s.relayMuxes {
+		if _, exists := active[name]; !exists {
+			toClose = append(toClose, m)
+			delete(s.relayMuxes, name)
+			delete(s.relayRTTMs, name)
+			delete(s.relayFailures, name)
+		}
+	}
+	for name, rf := range s.relayFailures {
+		rp, exists := active[name]
+		if !exists || !rp.Online || !rp.Ready || (rf.url != "" && rp.Url != "" && rf.url != rp.Url) {
+			delete(s.relayFailures, name)
+		}
 	}
 	s.rmu.Unlock()
+	for _, m := range toClose {
+		_ = m.Close()
+	}
+	s.triggerRelayScan()
 }
 
 func (s *Server) baseFor(host string) string {
@@ -346,6 +374,7 @@ func (s *Server) tlsConfig() *tls.Config {
 // ControlService client until ctx ends.
 func (s *Server) Run(ctx context.Context) error {
 	go s.Client.Run(ctx)
+	go s.runRelayMesh(ctx)
 	go s.sweepPools(ctx)
 
 	errc := make(chan error, 5)
@@ -577,7 +606,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) poolTransport(base, fqdn string, route *pb.StreamRoute, p *peerInfo) *http.Transport {
-	key := fmt.Sprintf("%s|%s|%x|%x", fqdn, route.TargetRelay, route.Target, p.id)
+	key := fmt.Sprintf("%s|%s|%s|%x|%x", fqdn, route.TargetRelay, strings.Join(route.RelayPath, ","), route.Target, p.id)
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
 	if e, ok := s.pools[key]; ok {
@@ -613,21 +642,36 @@ func (s *Server) dialServiceWithMigrationRetry(ctx context.Context, base, fqdn s
 	}
 	s.cache.invalidate(base)
 	a, lerr := s.lookupService(ctx, base, fqdn, p.id, true)
-	if lerr != nil || a.Status != pb.Status_OK || a.GetRoute() == nil || a.GetRoute().TargetRelay == "" || a.GetRoute().TargetRelay == route.TargetRelay {
+	if lerr != nil || a.Status != pb.Status_OK || a.GetRoute() == nil || a.GetRoute().TargetRelay == "" {
 		return nil, err
 	}
-	c2, _, err2 := s.dialService(ctx, base, fqdn, a.GetRoute(), p)
+	r2 := a.GetRoute()
+	if r2.TargetRelay == route.TargetRelay && strings.Join(r2.RelayPath, ",") == strings.Join(route.RelayPath, ",") {
+		return nil, err
+	}
+	c2, _, err2 := s.dialService(ctx, base, fqdn, r2, p)
 	return c2, err2
 }
 
 func (s *Server) dialService(ctx context.Context, base, fqdn string, route *pb.StreamRoute, p *peerInfo) (net.Conn, pb.Status, error) {
-	mux, err := s.getRelayMux(ctx, route.TargetRelay, route.TargetRelayUrl, route.TargetRelayKey)
+	relayPath := route.RelayPath
+	if len(relayPath) == 0 {
+		relayPath = []string{route.TargetRelay}
+	}
+	entryRelay := relayPath[0]
+	fallbackURL := route.TargetRelayUrl
+	fallbackKey := route.TargetRelayKey
+	if entryRelay != route.TargetRelay {
+		fallbackURL = ""
+		fallbackKey = nil
+	}
+	mux, err := s.getRelayMux(ctx, entryRelay, fallbackURL, fallbackKey)
 	if err != nil {
 		return nil, pb.Status_TARGET_OFFLINE, err
 	}
 	st, err := mux.OpenStream(ctx)
 	if err != nil {
-		s.dropRelayMux(route.TargetRelay, mux)
+		s.dropRelayMux(entryRelay, mux)
 		return nil, pb.Status_TARGET_OFFLINE, err
 	}
 	body := &pb.OpenBody{
@@ -647,7 +691,14 @@ func (s *Server) dialService(ctx context.Context, base, fqdn string, route *pb.S
 		st.Reset()
 		return nil, pb.Status_BAD_REQUEST, err
 	}
-	if err := wire.WriteMsg(st, &pb.StreamOpen{Open: open, Relay: &pb.RelayInfo{TraceId: randomBytes(16), RelayedAt: uint64(time.Now().UnixMilli()), Target: route.Target}}); err != nil {
+	ri := &pb.RelayInfo{
+		TraceId:   randomBytes(16),
+		RelayedAt: uint64(time.Now().UnixMilli()),
+		Target:    route.Target,
+		RelayPath: relayPath,
+		HopIndex:  0,
+	}
+	if err := wire.WriteMsg(st, &pb.StreamOpen{Open: open, Relay: ri}); err != nil {
 		st.Reset()
 		return nil, pb.Status_TARGET_OFFLINE, err
 	}
@@ -664,12 +715,19 @@ func (s *Server) dialService(ctx context.Context, base, fqdn string, route *pb.S
 }
 
 func (s *Server) dropRelayMux(name string, mux *session.Mux) {
+	dropped := false
 	s.rmu.Lock()
 	if s.relayMuxes[name] == mux {
 		delete(s.relayMuxes, name)
+		delete(s.relayRTTMs, name)
+		dropped = true
 	}
 	s.rmu.Unlock()
 	mux.Close()
+	if dropped {
+		s.Client.TriggerLease()
+		s.triggerRelayScan()
+	}
 }
 
 // getRelayMux dials a unidirectional SESSION_EDGE Noise_IK + yamux session to
@@ -744,7 +802,13 @@ func (s *Server) getRelayMux(ctx context.Context, name, fallbackURL string, fall
 	}
 	s.rmu.Lock()
 	s.relayMuxes[name] = mux
+	delete(s.relayFailures, name)
 	s.rmu.Unlock()
+	// Watch for session close so PeerStatus & ControlPlane stay accurate.
+	go func(rName string, m *session.Mux) {
+		<-m.CloseChan()
+		s.dropRelayMux(rName, m)
+	}(name, mux)
 	return mux, nil
 }
 
